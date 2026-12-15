@@ -19,11 +19,22 @@ class FakeReactor:
 
 
 class FakeGcode:
-    def __init__(self):
+    """G1 E moves queue up; M400 waits them out, as Klipper does."""
+    def __init__(self, reactor):
+        self.reactor = reactor
         self.scripts = []
+        self.moves_end = 0.
 
     def run_script_from_command(self, script):
-        self.scripts.append(script)
+        self.scripts.append((self.reactor.now, script))
+        for line in script.split("\n"):
+            words = line.split()
+            if words[:1] == ['M400']:
+                self.reactor.pause(self.moves_end)
+            elif words[:1] == ['G1'] and words[1].startswith('E'):
+                self.moves_end = (
+                    max(self.moves_end, self.reactor.now)
+                    + float(words[1][1:]) / (float(words[2][1:]) / 60.))
 
     def respond_info(self, msg):
         pass
@@ -61,7 +72,7 @@ def make_cfs(arrive_at, stage5_replies=()):
     cfs = cfs_mod.K2CFS.__new__(cfs_mod.K2CFS)
     reactor = FakeReactor()
     cfs.printer = FakePrinter(reactor)
-    cfs.gcode = FakeGcode()
+    cfs.gcode = FakeGcode(reactor)
     cfs.load_timeout = 90.
     cfs.load_stage5_timeout = 1.
     cfs.load_poll_interval = 2.
@@ -69,9 +80,9 @@ def make_cfs(arrive_at, stage5_replies=()):
     cfs.load_sensor_grace = 3.
     cfs.sensor_poll_interval = .1
     cfs.load_engage_length = 5.
-    cfs.load_engage_speed = 5.
+    cfs.load_engage_speed = 1.
     cfs.load_extrude_length = 9.
-    cfs.load_extrude_speed = 5.
+    cfs.load_extrude_speed = 3.
     cfs.load_box_finish_length = 3
     cfs.load_bus_timeout = 15.
     cfs.stall_retry_motion = False
@@ -133,6 +144,17 @@ class LoadStage5Test(unittest.TestCase):
         # stage 6 within one sensor poll of the arrival, not at 15 s+
         self.assertLess(stage6 - 12., 0.2)
         self.assertGreaterEqual(stage6, 12.)
+
+    def test_box_is_stopped_before_the_engage_move_ends(self):
+        # #31: an M400 after E+5 kept the box feeding for 5 s more
+        cfs, reactor = make_cfs(12.)
+        self.load(cfs)
+        times = {name: at for at, name, _ in cfs.sent}
+        engage = [at for at, s in cfs.gcode.scripts if 'G1 E5.000' in s][0]
+        self.assertLessEqual(engage, times['EXTRUDE STAGE 6'])
+        self.assertLess(times['EXTRUDE STAGE 6'] - engage, 0.2)
+        # stage 7 still waits for both extruder moves (5 s + 3 s)
+        self.assertGreaterEqual(times['EXTRUDE STAGE 7'] - engage, 7.99)
 
     def test_late_arrival_is_not_a_failure(self):
         # Used to fail once one 15 s wait plus the 3 s grace ran out

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **CFS load: the box is told to stop feeding straight away** (#31, thanks
+  @typekborispav for the log). When filament reached the nozzle sensor, the
+  load waited out its slow 5 mm extruder move (5 s) before sending the stop,
+  and the box could keep pushing meanwhile. That is the likely cause of the
+  PTFE tube being forced out of the buffer, followed by BUFFER_NOT_FULL. The
+  stop now goes out as soon as the move is queued, as in stock. Tested
+  offline only.
+
 ## v0.4.25-alpha.1 (2026-11-09)
 
 Fixes from a code review of v0.4.24-alpha.1. RELEASE-NOTES-v0.4.25-alpha.1.md
