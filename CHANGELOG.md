@@ -24,7 +24,9 @@ only so far (unit tests, macros rendered from both configs).
 - **Optional hold after a completed print** (#19): `[gcode_macro END_PRINT]
   variable_hold_time: 900` keeps the bed (and the K2 Plus chamber heater if
   it was on) warm for 15 minutes so a reprint skips the heat-up. Off by
-  default; not after a cancel.
+  default; not after a cancel. At the end the heaters go off, unless a new
+  print has started or the bed was set to another temperature meanwhile
+  (idea from @mylife4aiurr's macros).
 
 ## v0.4.25-alpha.1 (2026-11-09)
 

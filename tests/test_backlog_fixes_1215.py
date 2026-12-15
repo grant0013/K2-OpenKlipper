@@ -364,19 +364,47 @@ class MacroTest(unittest.TestCase):
                 self.assertNotIn('M140 S90.0', out, cfg)
                 self.assertFalse([l for l in out if '_END_HOLD_OFF' in l])
 
+    def hold_end(self, cfg, bed=90., held_chamber=0., **kw):
+        p = self.printer(cfg, bed_target=bed, **kw)
+        p['gcode_macro _END_HOLD'].update(
+            saved_idle=1800., held_bed=90., held_chamber=held_chamber)
+        return self.render(cfg, 'gcode_macro _END_HOLD', p)
+
+    def test_hold_records_what_it_holds(self):
+        out = self.end_print('mainline_stage2_k2plus.cfg', chamber=55.)
+        for name, value in (('held_bed', '90.0'), ('held_chamber', '55.0')):
+            self.assertIn('SET_GCODE_VARIABLE MACRO=_END_HOLD VARIABLE=%s '
+                          'VALUE=%s' % (name, value), out)
+
     def test_hold_end(self):
         for cfg in CONFIGS:
-            p = self.printer(cfg)
-            p['gcode_macro _END_HOLD']['saved_idle'] = 1800.
-            out = self.render(cfg, 'gcode_macro _END_HOLD', p)
+            out = self.hold_end(cfg)
             self.assertIn('M140 S0', out)
             self.assertIn('SET_IDLE_TIMEOUT TIMEOUT=1800.0', out)
-            self.assertEqual('CHAMBER_HEAT TARGET=0' in out,
-                             'hark_chamber' in self.sections[cfg])
             # a new print started meanwhile: heaters left alone
-            p = self.printer(cfg, state='printing')
-            out = self.render(cfg, 'gcode_macro _END_HOLD', p)
+            out = self.hold_end(cfg, state='printing')
             self.assertNotIn('M140 S0', out)
+            self.assertIn('SET_IDLE_TIMEOUT TIMEOUT=1800.0', out)
+
+    def test_hold_end_leaves_a_new_bed_temperature_alone(self):
+        for cfg in CONFIGS:
+            out = self.hold_end(cfg, bed=60.)
+            self.assertNotIn('M140 S0', out)
+            self.assertNotIn('CHAMBER_HEAT TARGET=0', out)
+            self.assertIn('SET_IDLE_TIMEOUT TIMEOUT=1800.0', out)
+
+    def test_hold_end_and_the_chamber_heater(self):
+        cfg = 'mainline_stage2_k2plus.cfg'
+        off = 'CHAMBER_HEAT TARGET=0'
+        self.assertIn(off, self.hold_end(cfg, chamber=55., held_chamber=55.))
+        # bed switched off by hand, chamber still held: it goes off too
+        self.assertIn(off, self.hold_end(cfg, bed=0., chamber=55.,
+                                         held_chamber=55.))
+        # bed or chamber given another temperature: the chamber stays on
+        self.assertNotIn(off, self.hold_end(cfg, bed=60., chamber=55.,
+                                            held_chamber=55.))
+        self.assertNotIn(off, self.hold_end(cfg, chamber=45.,
+                                            held_chamber=55.))
 
     # #15: the Z comp console line
     def z_comp(self, **sp):
