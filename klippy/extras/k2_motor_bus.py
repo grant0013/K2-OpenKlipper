@@ -176,6 +176,9 @@ class K2MotorBus:
         self.extruder_addr = self.extruder_addrs[0]
         self.motors = {}
         self.motors_ready = not self.init_motors
+        # True from klippy:ready until the start-up wake has finished, so
+        # MOTOR_WAIT_READY (G28) can wait for it instead of failing (#7)
+        self.waking = False
         self.cfs_addr = config.getint('cfs_addr', 1, minval=1, maxval=127)
         uniid = config.get('cfs_uniid', '').replace(' ', '')
         self.cfs_uniid = bytes.fromhex(uniid) if uniid else None
@@ -252,6 +255,9 @@ class K2MotorBus:
                                desc="Send raw frame on the motor RS485 bus")
         gcode.register_command('MOTOR_INIT', self.cmd_MOTOR_INIT,
                                desc="Wake the closed-loop motors")
+        gcode.register_command('MOTOR_WAIT_READY', self.cmd_MOTOR_WAIT_READY,
+                               desc="Wait for the start-up motor wake, or "
+                                    "fail if the motors are not ready")
         gcode.register_command('MOTOR_FAULTS', self.cmd_MOTOR_FAULTS,
                                desc="Read and decode X/Y/E motor protection")
         gcode.register_command('MOTOR_CLEAR_FAULTS',
@@ -476,11 +482,16 @@ class K2MotorBus:
 
     # --- motor wake-up ---
     def _handle_ready(self):
+        if self.init_motors:
+            self.waking = True
         self.reactor.register_callback(lambda eventtime: self._start_up())
 
     def _start_up(self):
         if self.init_motors:
-            self.wake_motors()
+            try:
+                self.wake_motors()
+            finally:
+                self.waking = False
         if self.cfs_detect:
             self.address_cfs()
         if self.temp_poll_interval:
@@ -1143,6 +1154,29 @@ class K2MotorBus:
         else:
             msg = "0x%02x (as expected)" % (addr,)
         gcmd.respond_info("Extruder motor controller address: %s" % (msg,))
+
+    def wait_ready(self, timeout):
+        """Wait while the start-up wake is still running (about 10 s after
+        klippy:ready). True once the motors are ready; False straight away
+        if no wake is running, or when timeout runs out."""
+        end = self.reactor.monotonic() + timeout
+        while not self.motors_ready and self.waking:
+            now = self.reactor.monotonic()
+            if now >= end:
+                break
+            self.reactor.pause(min(now + .25, end))
+        return self.motors_ready
+
+    def cmd_MOTOR_WAIT_READY(self, gcmd):
+        timeout = gcmd.get_float('TIMEOUT', 30., minval=0., maxval=120.)
+        if self.motors_ready:
+            return
+        if self.waking:
+            gcmd.respond_info("Waiting for the X/Y/E motors to wake up")
+        if not self.wait_ready(timeout):
+            raise gcmd.error(
+                "The X/Y/E motors did not wake up (see k2_motor_bus in "
+                "klippy.log). Run MOTOR_INIT, or restart the printer.")
 
     def cmd_MOTOR_INIT(self, gcmd):
         ok = self.wake_motors()

@@ -176,6 +176,31 @@
   twice more, pushing filament into a tube that may already be out of its
   fitting. It now stops at once, and the 0x0d message says to check the tube
   from the CFS into the back of the buffer. Other load errors still retry.
+Fixes and options from the GitHub backlog (15 Dec 2026). Tested offline
+only so far (unit tests, macros rendered from both configs).
+
+- **G28 right after a restart waits for the motors** (#7). Klipper reports
+  ready about 10 s before the X/Y/E motors finish waking up; G28 now waits
+  for that (new `MOTOR_WAIT_READY`) instead of failing. It still fails at
+  once if the wake-up already finished without them.
+- **K2 Plus docs: G28 Z outside a print undoes `Z_TILT_ADJUST`** (#7), with
+  how to re-zero Z without losing the levelling.
+- **The print-start mesh reaches its first point at Z5** (#14), then lowers
+  to 1 mm. The long fast move in from the scrub strip was made at Z1 with a
+  hot nozzle. New `[bed_mesh] first_move_z`; moves between points unchanged.
+- **The first-layer Z comp line shows the values you set** (#15), e.g.
+  `First-layer Z comp -0.060 for ABS (hot_z_comp -0.050, ABS -0.010)`. The
+  full working goes to klippy.log (new `HARK_LOG`).
+- **A G28 outside a print counts as a warm start** (#16), so the next print
+  skips the bed park after a cancel or restart followed by G28.
+- **Light auto-off counts from the last real activity** (#17): a heater with
+  a target, homing, probing or moves keep the light on.
+- **Optional hold after a completed print** (#19): `[gcode_macro END_PRINT]
+  variable_hold_time: 900` keeps the bed (and the K2 Plus chamber heater if
+  it was on) warm for 15 minutes so a reprint skips the heat-up. Off by
+  default; not after a cancel. At the end the heaters go off, unless a new
+  print has started or the bed was set to another temperature meanwhile
+  (idea from @mylife4aiurr's macros).
 
 
 ## v0.4.25-alpha.1 (2026-11-09)

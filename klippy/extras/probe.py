@@ -439,6 +439,11 @@ class ProbePointsHelper:
         def_move_z = config.getfloat('horizontal_move_z', 5.)
         self.default_horizontal_move_z = def_move_z
         self.speed = config.getfloat('speed', 50., above=0.)
+        # K2 OpenKlipper (#14): travel to the first point at this height and
+        # only then lower to horizontal_move_z, so a long fast move from
+        # wherever the nozzle was (the scrub strip) is not made at Z1 with
+        # a hot nozzle. 0 = off (upstream behaviour).
+        self.first_move_z = config.getfloat('first_move_z', 0., minval=0.)
         self.use_offsets = False
         # Internal probing state
         self.lift_speed = self.speed
@@ -457,12 +462,21 @@ class ProbePointsHelper:
         return self.lift_speed
     def _move(self, coord, speed):
         self.printer.lookup_object('toolhead').manual_move(coord, speed)
+    def _first_travel_z(self):
+        if self.first_move_z > self.horizontal_move_z:
+            return self.first_move_z
+        return None
     def _raise_tool(self, is_first=False):
         speed = self.lift_speed
+        z = self.horizontal_move_z
         if is_first:
             # Use full speed to first probe position
             speed = self.speed
-        self._move([None, None, self.horizontal_move_z], speed)
+            z = self._first_travel_z() or z
+        self._move([None, None, z], speed)
+    def _lower_after_first_travel(self):
+        if self._first_travel_z() is not None:
+            self._move([None, None, self.horizontal_move_z], self.lift_speed)
     def _invoke_callback(self, results):
         # Flush lookahead queue
         toolhead = self.printer.lookup_object('toolhead')
@@ -510,6 +524,8 @@ class ProbePointsHelper:
                 # Caller wants a "retry" - restart probing
                 probe_num = 0
             self._move_next(probe_num)
+            if not probe_num:
+                self._lower_after_first_travel()
             probe_session.run_probe(gcmd)
             probe_num += 1
         probe_session.end_probe_session()
