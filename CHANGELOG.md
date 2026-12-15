@@ -12,6 +12,9 @@ RELEASE-NOTES-v0.4.26-alpha.1.md has the short version.
   motor steps with the old and new library on a K2's own processor.
   `tools/release/build_chelper.sh` rebuilds it, and a test fails when the C
   sources change without it.
+- **Checking a config offline no longer empties OrcaSlicer's filament sync.**
+  `klippy.py -o` on the computer that runs the printer posted its own empty
+  slots over the real ones, until a slot was next changed.
 - **Fixes that ran on the maintainer's K2 but were never committed.** Since
   November the maintainer's own K2 has run a hand-merged build. Everything it
   had that the repo didn't is now here:

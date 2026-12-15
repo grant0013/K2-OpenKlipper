@@ -612,6 +612,10 @@ class HarkCfsSlots:
         # One thread at a time, always sending the newest lanes: two posters
         # racing at start-up (CFS not found yet, then found) once left the
         # older, empty lanes in Moonraker.
+        # Never from an offline run (klippy.py -o, a config check): its empty
+        # slots would replace the real ones of the printer on this computer.
+        if self.printer.get_start_args().get('debugoutput') is not None:
+            return
         with self._lanes_lock:
             self._lanes_pending = self._lane_values()
             if self._lanes_thread is not None:

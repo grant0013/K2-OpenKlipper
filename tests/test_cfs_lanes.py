@@ -17,6 +17,14 @@ def rec(name, filament, loaded=True, colour='FB8C00'):
     return r
 
 
+class Printer:
+    def __init__(self, **start_args):
+        self.start_args = start_args
+
+    def get_start_args(self):
+        return self.start_args
+
+
 def make_slots(records, library=None, fitted=True):
     s = slots_mod.HarkCfsSlots.__new__(slots_mod.HarkCfsSlots)
     s.orca_ids = slots_mod.load_orca_ids()
@@ -29,7 +37,18 @@ def make_slots(records, library=None, fitted=True):
     s._lanes_lock = threading.Lock()
     s._lanes_thread = None
     s.moonraker_url = 'http://test'
+    s.printer = Printer()
     return s
+
+
+class OfflineRunTest(unittest.TestCase):
+    def test_offline_run_leaves_the_live_lanes_alone(self):
+        s = make_slots({})
+        s.printer = Printer(debugoutput='/tmp/out')
+        s._post_lanes = lambda: self.fail("posted to Moonraker")
+        s._publish_lanes()
+        self.assertIsNone(s._lanes_thread)
+        self.assertIsNone(s._lanes_pending)
 
 
 class OrcaIdsTest(unittest.TestCase):
