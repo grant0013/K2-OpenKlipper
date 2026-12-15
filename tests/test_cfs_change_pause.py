@@ -157,6 +157,39 @@ class ChangePauseTest(unittest.TestCase):
                           rec['retried_loads']), (1, 1, 1))
         self.assertEqual(rec['recent'], [False, True])
 
+    def tube_fault_load(self, cfs, status):
+        tries = []
+
+        def load(g):
+            tries.append(g.params['SLOT'])
+            cfs.last_load_status = status
+            raise RuntimeError("CFS load failed: box status 0x%02x" % status)
+        cfs.cmd_CFS_LOAD = load
+        cfs.nozzle = False
+        return tries
+
+    def test_buffer_not_full_is_not_retried(self):
+        # Issue #31: a retry pushes filament into a tube that may be out
+        cfs = make_cfs()
+        tries = self.tube_fault_load(cfs, 0x0d)
+        with self.assertRaises(RuntimeError):
+            cfs._load_with_retries(FakeCmd({'SLOT': 'B'}))
+        self.assertEqual(tries, ['B'])
+
+    def test_overtravel_is_not_retried(self):
+        cfs = make_cfs()
+        tries = self.tube_fault_load(cfs, 0x0b)
+        with self.assertRaises(RuntimeError):
+            cfs._load_with_retries(FakeCmd({'SLOT': 'B'}))
+        self.assertEqual(tries, ['B'])
+
+    def test_other_box_errors_are_still_retried(self):
+        cfs = make_cfs()
+        tries = self.tube_fault_load(cfs, 0x09)
+        with self.assertRaises(RuntimeError):
+            cfs._load_with_retries(FakeCmd({'SLOT': 'B'}))
+        self.assertEqual(tries, ['B', 'B', 'B'])
+
     def test_slot_that_keeps_failing_warns(self):
         cfs = make_cfs(load_errors=3)
         warnings = []

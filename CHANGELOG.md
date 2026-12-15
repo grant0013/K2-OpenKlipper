@@ -165,6 +165,18 @@
   on its own thread; only building the text stays in the main loop. A save
   that takes over half a second is logged, and the last one still reaches the
   disk on a restart.
+- **Creality Cloud is switched off** (#32, thanks @typekborispav). The
+  installer now also takes `app-server` (Creality Cloud's MQTT client) out of
+  the boot list, and stops `log_main` (Creality's log uploader) at install
+  and at every start. Before, both kept running and talking to Creality's
+  servers. `--update` applies it to existing installs; `uninstall.sh` puts
+  the original start list back. docs/INSTALL.md "Creality Cloud".
+- **A CFS load that points at a loose tube is not retried** (#31). After
+  `BUFFER_NOT_FULL` (0x0d) or `OVERTRAVEL` (0x0b) the load used to run up to
+  twice more, pushing filament into a tube that may already be out of its
+  fitting. It now stops at once, and the 0x0d message says to check the tube
+  from the CFS into the back of the buffer. Other load errors still retry.
+
 
 ## v0.4.25-alpha.1 (2026-11-09)
 
