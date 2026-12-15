@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+K2 Plus safety fixes from user reports (thanks @mylife4aiurr). Tested
+offline only (unit tests, config generator); not yet run on a K2 Plus.
+
+- **K2 Plus: Z can no longer drive the bed into its bottom stop** (#28).
+  `position_max` was 360, but stock keeps moves 10 mm short of that and the
+  real bottom is about 350, so a move to Z350-360 jammed the bed with no
+  error and left Z silently wrong. It is now 349. `KZ_ALIGN_MEASURE` gets its
+  own limit, `[k2_z_align] measure_max` (356 on the K2 Plus), so it still
+  finds switches that sit lower than 349.
+- **A Z home tap that feels "contact" far above the bed is refused** (#27).
+  Before a Z home tap the bed is already known to within a fraction of a mm,
+  so a contact more than `home_contact_max_z` (1.5 mm) above Z=0 is a strand
+  or blob on the nozzle. It taps once more, then stops with Z unhomed and a
+  message, instead of setting Z=0 in the air. K2 and K2 Plus; 0 turns it off,
+  `PRTOUCH_HOME_Z MAX_CONTACT_Z=` per command.
+- **K2 Plus: strain-gauge arming window is the stock K2 Plus value** (#24),
+  `pres_ded_tkms: 164`. With 128, two prints stopped with "Stepper too far in
+  past" at the first Z tap; with 164 a K2 Plus has had none in 36 taps.
+- **K2 Plus: `PA_CAL_RUN` needs `XA=` and `XB=`** (#23). The K2's X113-127
+  wiggle hits the K2 Plus chute. `PA_CAL_STATIC` (the touchscreen PA test)
+  is unchanged.
+
 ## v0.4.25-alpha.1 (2026-11-09)
 
 Fixes from a code review of v0.4.24-alpha.1. RELEASE-NOTES-v0.4.25-alpha.1.md

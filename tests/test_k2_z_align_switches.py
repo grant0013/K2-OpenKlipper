@@ -131,5 +131,63 @@ class SwitchStateTest(unittest.TestCase):
         self.assertEqual(align._describe_switches(), "PA15 open")
 
 
+class FakeKin:
+    def __init__(self, z_limits):
+        self.limits = [(0.0, 350.0), (0.0, 350.0), z_limits]
+
+
+class FakeToolhead:
+    def __init__(self, z_limits):
+        self.kin = FakeKin(z_limits)
+
+    def get_kinematics(self):
+        return self.kin
+
+
+def make_measure(position_max, measure_max=None):
+    values = {"step_pin": "PB6", "dir_pin": "PB5",
+              "rotation_distance": 8, "microsteps": 16,
+              "position_max": position_max}
+    z = FakeSection(values)
+    z1 = FakeSection({"step_pin": "PB15", "dir_pin": "PA1"})
+    own = {"endstop_pin": "PA15, PA8", "zd_up": 0}
+    if measure_max is not None:
+        own["measure_max"] = measure_max
+    return MODULE.K2ZAlign(FakeConfig(own, {"stepper_z": z, "stepper_z1": z1}))
+
+
+class MeasureLimitTest(unittest.TestCase):
+    """Issue #28: position_max below the switches, measuring past it."""
+
+    def test_default_measure_max_is_position_max(self):
+        align = make_measure(262)
+        self.assertEqual(align.measure_max, 262)
+        toolhead = FakeToolhead((-10.0, 262.0))
+        with align._measure_limit(toolhead):
+            self.assertEqual(toolhead.kin.limits[2], (-10.0, 262.0))
+
+    def test_limit_raised_only_while_measuring(self):
+        align = make_measure(349, 356)
+        toolhead = FakeToolhead((-10.0, 349.0))
+        with align._measure_limit(toolhead):
+            self.assertEqual(toolhead.kin.limits[2], (-10.0, 356.0))
+        self.assertEqual(toolhead.kin.limits[2], (-10.0, 349.0))
+
+    def test_limit_restored_after_an_error(self):
+        align = make_measure(349, 356)
+        toolhead = FakeToolhead((-10.0, 349.0))
+        with self.assertRaises(RuntimeError):
+            with align._measure_limit(toolhead):
+                raise RuntimeError("move failed")
+        self.assertEqual(toolhead.kin.limits[2], (-10.0, 349.0))
+
+    def test_unhomed_z_stays_unhomed(self):
+        # (1, -1) is Klipper's "not homed": never turn it into a range
+        align = make_measure(349, 356)
+        toolhead = FakeToolhead((1.0, -1.0))
+        with align._measure_limit(toolhead):
+            self.assertEqual(toolhead.kin.limits[2], (1.0, -1.0))
+
+
 if __name__ == "__main__":
     unittest.main()
