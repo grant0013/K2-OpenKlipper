@@ -88,8 +88,9 @@ STATUS_INFO = {
            "The hub's measuring wheel stopped while feeding. Check for a "
            "jam or resistance in the path."),
     0x0d: ('EXTRUDE_ERR10', 'BUFFER_NOT_FULL',
-           "The buffer didn't report full within 3 s of feeding. Check the "
-           "PTFE into the buffer."),
+           "The buffer didn't report full within 3 s of feeding. Check that "
+           "the PTFE tube from the CFS is pushed fully into the back of the "
+           "buffer and clipped: a loose tube can come out while loading."),
     0x0e: ('EXTRUDE_ERR9', 'STAGE7_NO_MOTION',
            "The final load nudge moved under 1.5 mm."),
     0x13: ('RETRUDE_ERR1', 'UNLOAD_BUFFER_TIMEOUT',
@@ -2590,6 +2591,7 @@ class K2CFS:
                 'TIGHTEN_UP ENABLE',
                 [0xff, 0x0f, self.TENSION_ENABLE])
         except Exception as exc:
+            self.last_load_status = getattr(exc, 'status', None)
             self._best_effort_stop(mask)
             if self._nozzle_has_filament() is not True:
                 # Don't leave a part-loaded slot in the hub.
@@ -2838,21 +2840,30 @@ class K2CFS:
         except (TypeError, ValueError):
             return 30
 
+    # Box statuses that point at the tube path, not a one-off slip: another
+    # load would push filament into a tube that may already be out of its
+    # fitting (issue #31: the CFS-to-buffer tube kept coming out of the
+    # buffer). Stop and let the user look instead of retrying.
+    NO_RETRY_LOAD_STATUSES = (0x0b, 0x0d)
+
     def _load_with_retries(self, gcmd):
         # CFS_LOAD, tried again after a failure: a failed load leaves the
         # box idle and the hub rewound, so a fresh load can follow. Only a
         # load that fails every time is passed on (a print change then
-        # pauses). Counted per slot.
+        # pauses). Counted per slot. Path faults are not retried.
         slot = gcmd.get('SLOT').upper()
         reactor = self.printer.get_reactor()
         attempts = 1 + self.load_retries
         for attempt in range(1, attempts + 1):
+            self.last_load_status = None
             try:
                 self.cmd_CFS_LOAD(gcmd)
             except Exception as exc:
                 self._count(slot, 'load_failures', ok=False)
                 if (attempt == attempts
-                        or self._nozzle_has_filament() is True):
+                        or self._nozzle_has_filament() is True
+                        or self.last_load_status
+                        in self.NO_RETRY_LOAD_STATUSES):
                     raise
                 gcmd.respond_info(
                     "CFS slot %s did not load (%s); trying again (%d/%d)"
