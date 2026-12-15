@@ -120,7 +120,12 @@ microsteps: 16
 rotation_distance: 8
 endstop_pin: probe:z_virtual_endstop
 position_min: -10
-position_max: 360
+# Issue #28: stock lists 360 but keeps moves 10 mm short of it
+# (zmax_safe_pox_diff), so the real bottom is about 350 and a move past it
+# drives the bed into its stop without any error (the closed-loop motors
+# slip silently). 349 is below every bottom switch measured so far
+# (349.85-352.6). KZ_ALIGN_MEASURE goes further, to [k2_z_align] measure_max.
+position_max: 349
 homing_speed: 5
 second_homing_speed: 5
 homing_retract_dist: 5
@@ -331,9 +336,14 @@ position_endstop: 263.12734375
 """, """allow_motion: true
 endstop_pin: PA15, PA8
 # First K2 Plus measured 349.85 / 350.10 (KZ_ALIGN_MEASURE); stock puts the
-# bottom at position_max - zmax_safe_pox_diff = 350. Kept a little low: too
-# low is safe, too high drives the bed into the nozzle.
+# bottom at 360 - zmax_safe_pox_diff = 350. Kept a little low: too low is
+# safe, too high drives the bed into the nozzle. Printers vary (352.6 seen,
+# issue #21): if G28 says "No trigger on probe", measure yours.
 position_endstop: 349.5
+# How far KZ_ALIGN_MEASURE may lower the bed looking for the switches. Above
+# position_max on purpose (see [stepper_z]); still short of the 360 that hit
+# the stop in issue #28.
+measure_max: 356
 """),
     ("bottom switch direction", "zd_up: 1\n", "zd_up: 0\n"),
     ("bottom switch timeout for the longer travel",
@@ -341,6 +351,32 @@ position_endstop: 349.5
 timeout: 60
 """, """filter_count: 10
 timeout: 90
+"""),
+    # --- strain gauge ------------------------------------------------
+    ("issue #24: the K2 Plus arming window. Stock K2 Plus firmware sends\n"
+     "164 (its pres_ded_tkms 128 / 0.78125); with 128 two K2 Plus prints\n"
+     "stopped with 'Stepper too far in past' at the first START_PRINT tap,\n"
+     "with 164 none in 36 taps (it also lengthens the settle after arming)",
+     """[prtouch_mainline]
+z_offset: 0
+""", """[prtouch_mainline]
+z_offset: 0
+# K2 Plus arming window (stock K2 Plus value; issue #24)
+pres_ded_tkms: 164
+"""),
+    # --- PA_CAL_RUN ----------------------------------------------------
+    ("issue #23: the K2 wiggle range X113-127 is the K2 chute opening. On\n"
+     "the K2 Plus (purge spot X133, gate X135) it runs the nozzle into the\n"
+     "chute edge, so the Plus refuses PA_CAL_RUN without XA= and XB= checked\n"
+     "by hand; PA_CAL_STATIC (the touchscreen's PA test) stays put at the\n"
+     "purge spot and is unaffected",
+     """    {% set xa = params.XA|default(113)|float %}
+    {% set xb = params.XB|default(127)|float %}
+""", """    {% if params.XA is not defined or params.XB is not defined %}
+        { action_raise_error("PA_CAL_RUN on the K2 Plus needs XA= and XB=: the K2's X113-127 range hits the K2 Plus chute (issue 23). Use PA_CAL_STATIC (the touchscreen PA test), or check a range with CHUTE_POSITION_CHECK first") }
+    {% endif %}
+    {% set xa = params.XA|float %}
+    {% set xb = params.XB|float %}
 """),
     # --- macros: coordinates -----------------------------------------
     ("PAUSE park: stock safe_pos", "        G1 X205 Y261 F12000\n",

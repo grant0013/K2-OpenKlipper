@@ -87,6 +87,49 @@ def collect_taps(tap, samples, tolerance, max_touches, allowed_noisy,
         collected)
 
 
+class TapContactError(Exception):
+    """A Z home tap kept finding contact far above where Z said the bed was."""
+
+    def __init__(self, message, contacts):
+        Exception.__init__(self, message)
+        self.contacts = list(contacts)
+
+
+def checked_tap(tap, max_contact_z, on_reject=None, retries=1):
+    """Wrap a tap function so a contact far above the expected bed is
+    retried, then refused (issue #27).
+
+    Before a Z home tap, Z comes from the bottom switches (K2 Plus) or a
+    coarse gauge tap / an earlier home, so the real bed is close to Z=0:
+    normal contacts sit within about -0.6..+0.5 mm. A contact several mm
+    higher is something touching the nozzle first (a strand, a blob, a
+    loose part) and would put Z=0 in the air. max_contact_z <= 0 turns the
+    check off. on_reject(z, attempt) is told about each refused contact.
+    Returns a function with the same signature as tap.
+    """
+    if not max_contact_z or max_contact_z <= 0.:
+        return tap
+
+    def wrapped(collected):
+        refused = []
+        for attempt in range(1, retries + 2):
+            z = tap(collected)
+            if z <= max_contact_z:
+                return z
+            refused.append(z)
+            if on_reject is not None:
+                on_reject(z, attempt)
+        raise TapContactError(
+            "PRTouch Z home refused: contact at Z=%s, more than %.2fmm above "
+            "where Z put the bed. Something may be touching the nozzle (a "
+            "filament strand or blob) or [k2_z_align] position_endstop may "
+            "be wrong (KZ_ALIGN_MEASURE CONFIRM=1 measures it). Z is left "
+            "unhomed." % (", ".join("%.3f" % c for c in refused),
+                          max_contact_z), refused)
+
+    return wrapped
+
+
 def hot_z_comp(base_comp, rate_mm_c, print_temp, ref_temp):
     """First-layer Z compensation (mm, positive lowers the nozzle).
 

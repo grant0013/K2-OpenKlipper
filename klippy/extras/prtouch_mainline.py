@@ -194,6 +194,14 @@ class PRTouchMainlineProbe:
         self.home_allowed_noisy = config.getint(
             "home_allowed_noisy", 0, minval=0, maxval=10
         )
+        # Issue #27: before a Z home tap the bed is already known to within
+        # a fraction of a mm (bottom switches or the coarse G28 tap), so a
+        # contact this far above Z=0 is a false trigger, not the bed. It is
+        # tapped once more, then Z home stops and Z stays unhomed. 0 = off.
+        # Per command: MAX_CONTACT_Z=.
+        self.home_contact_max_z = config.getfloat(
+            "home_contact_max_z", 1.5, minval=0.0, maxval=10.0
+        )
         self.probe_tap_samples = config.getint(
             "probe_tap_samples", 1, minval=1, maxval=9
         )
@@ -437,6 +445,9 @@ class PRTouchMainlineProbe:
         allowed_noisy = gcmd.get_int(
             "ALLOWED_NOISY", self.home_allowed_noisy, minval=0, maxval=10
         )
+        max_contact_z = gcmd.get_float(
+            "MAX_CONTACT_Z", self.home_contact_max_z, minval=0.0, maxval=10.0
+        )
         # A failed or partial home must not leave an old plane advertised.
         self.contact_plane_frame = None
 
@@ -497,11 +508,20 @@ class PRTouchMainlineProbe:
         # exactly "take SAMPLES taps, abort if their spread exceeds the
         # tolerance". More touches or noisy taps let it keep the tightest
         # SAMPLES of a sliding window instead.
+        def on_reject(contact_z, attempt):
+            msg = ("PRTouch tap: contact Z=%.3f is more than %.2fmm above "
+                   "the expected bed; probably a false trigger"
+                   % (contact_z, max_contact_z))
+            if attempt == 1:
+                msg += ", tapping again"
+            gcmd.respond_info(msg)
+
+        checked = tap_select.checked_tap(tap, max_contact_z, on_reject)
         try:
             median_z, trigger_zs, best = tap_select.collect_taps(
-                tap, sample_count, tolerance, max_touches, allowed_noisy
+                checked, sample_count, tolerance, max_touches, allowed_noisy
             )
-        except tap_select.TapSelectError as e:
+        except (tap_select.TapSelectError, tap_select.TapContactError) as e:
             toolhead.get_kinematics().clear_homing_state("z")
             raise gcmd.error(str(e))
         spread = tap_select.sample_range(best)

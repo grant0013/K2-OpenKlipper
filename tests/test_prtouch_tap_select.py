@@ -88,6 +88,60 @@ class TapSelectTest(unittest.TestCase):
         self.assertIsNone(MODULE.best_subset([0.1], 2))
 
 
+class ContactCheckTest(unittest.TestCase):
+    """Issue #27: a Z home contact far above the expected bed is refused."""
+
+    def scripted(self, taps):
+        feed = iter(taps)
+        calls = []
+
+        def tap(collected):
+            calls.append(list(collected))
+            return next(feed)
+        return tap, calls
+
+    def test_normal_contact_passes(self):
+        tap, calls = self.scripted([0.089])
+        checked = MODULE.checked_tap(tap, 1.5)
+        self.assertEqual(checked([]), 0.089)
+        self.assertEqual(len(calls), 1)
+
+    def test_negative_contact_passes(self):
+        tap, _ = self.scripted([-0.585])
+        self.assertEqual(MODULE.checked_tap(tap, 1.5)([]), -0.585)
+
+    def test_false_contact_is_retried(self):
+        rejected = []
+        tap, calls = self.scripted([4.725, 0.091])
+        checked = MODULE.checked_tap(
+            tap, 1.5, lambda z, n: rejected.append((z, n)))
+        self.assertEqual(checked([]), 0.091)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(rejected, [(4.725, 1)])
+
+    def test_two_false_contacts_stop_the_home(self):
+        tap, calls = self.scripted([4.725, 3.9, 0.1])
+        checked = MODULE.checked_tap(tap, 1.5)
+        with self.assertRaises(MODULE.TapContactError) as ctx:
+            checked([])
+        self.assertEqual(ctx.exception.contacts, [4.725, 3.9])
+        self.assertIn("4.725", str(ctx.exception))
+        self.assertIn("KZ_ALIGN_MEASURE", str(ctx.exception))
+        self.assertEqual(len(calls), 2)
+
+    def test_zero_turns_the_check_off(self):
+        tap, _ = self.scripted([4.725])
+        self.assertIs(MODULE.checked_tap(tap, 0.), tap)
+
+    def test_works_inside_collect_taps(self):
+        tap, _ = self.scripted([0.110, 5.0, 0.112, 0.111])
+        checked = MODULE.checked_tap(tap, 1.5)
+        median, collected, best = MODULE.collect_taps(
+            checked, 3, 0.010, 10, 3)
+        self.assertAlmostEqual(median, 0.111)
+        self.assertNotIn(5.0, collected)
+
+
 class HotZCompTest(unittest.TestCase):
     def test_zero_rate_is_todays_offset(self):
         self.assertEqual(MODULE.hot_z_comp(0.04, 0.0, 260.0, 220.0), 0.04)

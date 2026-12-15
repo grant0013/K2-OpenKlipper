@@ -15,6 +15,7 @@ switch, so the bed also comes back level. KZ_ALIGN_MEASURE finds the Z of
 the switches on a printer whose position_endstop is not known yet.
 """
 
+import contextlib
 import logging
 
 import mcu
@@ -67,6 +68,12 @@ class K2ZAlign:
         self.rotation_distance = stepper.getfloat("rotation_distance")
         self.microsteps = stepper.getint("microsteps")
         self.position_max = stepper.getfloat("position_max")
+        # KZ_ALIGN_MEASURE may lower the bed past position_max to find the
+        # switches: position_max is the safe limit for ordinary moves and
+        # can sit below the switch point (K2 Plus, issue #28), while the
+        # switches still have to be found on printers that trigger lower.
+        self.measure_max = config.getfloat(
+            "measure_max", self.position_max, minval=self.position_max)
 
         self.oid = self.mcu.create_oid()
         self.query_cmd = None
@@ -191,7 +198,7 @@ class K2ZAlign:
         until a switch in want (indexes) triggers. Returns the Z, or None."""
         pos = toolhead.get_position()
         while z <= z_end + 1e-9:
-            pos[2] = min(z, self.position_max)
+            pos[2] = min(z, self.measure_max)
             toolhead.manual_move(pos, speed)
             toolhead.wait_moves()
             self.reactor.pause(self.reactor.monotonic() + 0.05)
@@ -199,6 +206,23 @@ class K2ZAlign:
                 return pos[2]
             z += step
         return None
+
+    @contextlib.contextmanager
+    def _measure_limit(self, toolhead):
+        """Let ordinary moves reach measure_max for the measurement only,
+        then put the kinematic Z limit back however the measurement ends."""
+        kin = toolhead.get_kinematics()
+        limits = getattr(kin, "limits", None)
+        if self.measure_max <= self.position_max or limits is None:
+            yield
+            return
+        saved = limits[2]
+        if saved[0] <= saved[1]:
+            limits[2] = (saved[0], max(saved[1], self.measure_max))
+        try:
+            yield
+        finally:
+            limits[2] = saved
 
     def cmd_KZ_ALIGN_MEASURE(self, gcmd):
         """With Z homed by the nozzle tap, lower the bed until each bottom
@@ -239,35 +263,36 @@ class K2ZAlign:
                              % (start, self._describe_switches()))
         found = {}
         remaining = list(range(len(self.endstop_pins)))
-        while remaining:
-            coarse = self._step_until(toolhead, z + 1., self.position_max,
-                                      1., speed, remaining)
-            if coarse is None:
-                break
-            # Back off 1.5 mm, then creep in 0.05 mm steps
+        with self._measure_limit(toolhead):
+            while remaining:
+                coarse = self._step_until(toolhead, z + 1., self.measure_max,
+                                          1., speed, remaining)
+                if coarse is None:
+                    break
+                # Back off 1.5 mm, then creep in 0.05 mm steps
+                pos = toolhead.get_position()
+                pos[2] = coarse - 1.5
+                toolhead.manual_move(pos, speed)
+                toolhead.wait_moves()
+                self.reactor.pause(self.reactor.monotonic() + 0.1)
+                fine = self._step_until(toolhead, coarse - 1.5,
+                                        min(coarse + 0.5, self.measure_max),
+                                        0.05, 2., remaining)
+                if fine is None:
+                    fine = coarse
+                for i in remaining[:]:
+                    if self.switches[i]:
+                        found[i] = fine
+                        remaining.remove(i)
+                z = fine
             pos = toolhead.get_position()
-            pos[2] = coarse - 1.5
+            pos[2] = max(min(z, self.position_max) - 10., 0.)
             toolhead.manual_move(pos, speed)
             toolhead.wait_moves()
-            self.reactor.pause(self.reactor.monotonic() + 0.1)
-            fine = self._step_until(toolhead, coarse - 1.5,
-                                    min(coarse + 0.5, self.position_max),
-                                    0.05, 2., remaining)
-            if fine is None:
-                fine = coarse
-            for i in remaining[:]:
-                if self.switches[i]:
-                    found[i] = fine
-                    remaining.remove(i)
-            z = fine
-        pos = toolhead.get_position()
-        pos[2] = max(z - 10., 0.)
-        toolhead.manual_move(pos, speed)
-        toolhead.wait_moves()
         lines = ["%s triggers at Z=%.2f" % (self.endstop_pins[i], found[i])
                  for i in sorted(found)]
-        lines += ["%s did not trigger before Z=%.1f (position_max)"
-                  % (self.endstop_pins[i], self.position_max)
+        lines += ["%s did not trigger before Z=%.1f (measure_max)"
+                  % (self.endstop_pins[i], self.measure_max)
                   for i in remaining]
         if found:
             lines.append("Suggested [k2_z_align] position_endstop: %.2f "
