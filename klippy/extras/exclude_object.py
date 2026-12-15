@@ -154,6 +154,12 @@ class ExcludeObject:
 
     def _move_into_excluded_region(self, newpos, speed):
         self.in_excluded_region = True
+        # Hark 5 Dec: skipping a big excluded block (9k+ lines) can take the
+        # host longer than the ~1 s motion buffer. Drop the toolhead into
+        # "NeedPrime" here so the first move after the skip gets a fresh
+        # print_time instead of one already in the past (Timer too close /
+        # Stepper too far in past shutdown, 0664 TrendNET exclude).
+        self.toolhead.flush_step_generation()
         self._ignore_move(newpos, speed)
 
     def _move_from_excluded_region(self, newpos, speed):

@@ -124,6 +124,11 @@ WAKE = (0x00, 0x0e, 0x01)
 HANDSHAKE = (0x00, 0x0e, 0x02)
 STATUS = (0x00, 0x0c, 0x0b)
 CLEAR_ERRORS = (0x00, 0x0c, 0x05)
+REBOOT = (0x00, 0x01)
+# Seconds for a motor to let go of its stall flag after leaving homing mode,
+# and to come back after a reboot
+STALL_RELEASE_WAIT = 0.3
+REBOOT_WAIT = 1.0
 END_PARAM_READ = (0x00, 0x06, 0x03)
 # Flash parameters stock reads back from each X/Y motor at start-up
 PARAM_IDS = (0x09, 0x0a, 0x19, 0x46, 0x56, 0x57, 0x66, 0x67, 0x74, 0x76,
@@ -267,6 +272,8 @@ class K2MotorBus:
                                desc="Sample a motor's live values to a CSV")
         gcode.register_command('MOTOR_LOG_STOP', self.cmd_MOTOR_LOG_STOP,
                                desc="Stop the motor log and write the CSV")
+        self.printer.register_event_handler("homing:homing_move_end",
+                                            self._homing_move_end)
         self.printer.register_event_handler("klippy:disconnect",
                                             self._close)
 
@@ -995,6 +1002,9 @@ class K2MotorBus:
             # Their homing start: a fault latched from before must not be
             # mistaken for the stall that ends the homing move
             before, after, persistent = self.recover_faults(('x', 'y'))
+            stuck = self._stalled(after)
+            if stuck:
+                self._release_stall(gcmd, stuck)
             if persistent:
                 msg = ("motor error still latched after a clear: %s"
                        % (self.describe_faults(persistent),))
@@ -1030,6 +1040,54 @@ class K2MotorBus:
                 raise gcmd.error("MOTOR_STALL_MODE: %s. Homing stopped"
                                  % (msg,))
             gcmd.respond_raw("!! MOTOR_STALL_MODE: %s" % (msg,))
+
+    @staticmethod
+    def _stalled(details):
+        return sorted(n for n, d in details.items() if d and d['stalled'])
+
+    def _release_stall(self, gcmd, names):
+        """A stall flag left by an earlier homing holds the endstop pin, so
+        every G28 fails with 'still triggered after retract' (11-09, needed a
+        power cycle). Leave homing mode and clear it, then reboot the
+        controller if that was not enough."""
+        label = ", ".join(n.upper() for n in names)
+        logging.warning("k2_motor_bus: stall flag still set on %s", label)
+        gcmd.respond_info("Motor %s: stall flag left from before, "
+                          "releasing it" % (label,))
+        self.set_stall_mode(2)
+        self._pause(STALL_RELEASE_WAIT)
+        for name in names:
+            self.clear_faults(name)
+        left = self._stalled(dict((n, self.query_protection(n))
+                                  for n in names))
+        if left:
+            logging.warning("k2_motor_bus: rebooting controller %s", left)
+            for name in left:
+                self.xfer(self.motor_addr(name), REBOOT, timeout=.05)
+            self._pause(REBOOT_WAIT)
+            self.wake_motors()
+            left = self._stalled(dict((n, self.query_protection(n))
+                                      for n in left))
+        if left:
+            raise gcmd.error(
+                "Motor %s: the stall flag will not release. Homing stopped; "
+                "check the axis moves freely, then power cycle"
+                % (", ".join(n.upper() for n in left),))
+        logging.info("k2_motor_bus: stall flag released on %s", label)
+        gcmd.respond_info("Motor %s: stall flag released" % (label,))
+
+    def _homing_move_end(self, hmove):
+        """Log how far a stall-homing move went: one that stops short shows
+        where a false or real stall happened."""
+        if not self.stall_armed:
+            return
+        for sp in hmove.stepper_positions:
+            if sp.halt_pos is None:
+                continue
+            logging.info("k2_motor_bus: homing move %s %.2f mm",
+                         sp.stepper_name,
+                         (sp.halt_pos - sp.start_pos)
+                         * sp.stepper.get_step_dist())
 
     def cmd_MOTOR_FAULTS(self, gcmd):
         lines = []
