@@ -42,6 +42,16 @@ start-stop-daemon -K -p /var/run/k2relay.pid 2>/dev/null
 start-stop-daemon -S -b -m -p /var/run/k2relay.pid -N -10 -x /bin/sh -- -c \
     "while true; do taskset 0x2 python3 -u $HL/relay.py >> /tmp/k2relay.log 2>&1; sleep 2; done"
 
+# Toolhead board watch (3 Dec 2026): after a mains power cycle this computer
+# stays up on USB power, so nobody starts the toolhead board's firmware
+# again and Klipper sits at "nozzle_mcu: Unable to connect". nozzlewatch.py
+# starts it and firmware-restarts Klipper (see its header; --check to look).
+if [ -f $HL/nozzlewatch.py ]; then
+    start-stop-daemon -K -p /var/run/k2nozzlewatch.pid 2>/dev/null
+    start-stop-daemon -S -b -m -p /var/run/k2nozzlewatch.pid -x /bin/sh -- -c \
+        "while true; do python3 -u $HL/nozzlewatch.py >> /tmp/k2nozzlewatch.log 2>&1; sleep 30; done"
+fi
+
 # Touchscreen (talks to the Moonraker on the host PC, set in harkscreen.cfg).
 [ -x /mnt/UDISK/harkscreen/start.sh ] && sh /mnt/UDISK/harkscreen/start.sh
 echo "$(date) host-link up"

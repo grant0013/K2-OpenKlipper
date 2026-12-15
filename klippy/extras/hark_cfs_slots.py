@@ -77,6 +77,41 @@ PROMPT_DELAY = 0.4
 # as "Hyper PLA @K2-all" instead of "Generic PLA".
 ORCA_IDS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              'hark_orca_ids.json')
+# Reel flow: the flow ratio saved on a slot (calibrated for that reel) is what
+# prints. Slicers bake their own flow ratio into the E values, so at each T
+# command the difference is applied as M221 = reel / sliced. A file sliced at
+# the reel's value gets 100%. A correction outside these limits is refused as
+# a likely wrong value.
+FLOW_LIMITS = (0.80, 1.20)
+# OrcaSlicer, Creality Print and PrusaSlicer write "; filament_flow_ratio =
+# a,b,..." (one value per tool) in the settings block at the end of the file
+FLOW_RATIO_RE = re.compile(r'^;\s*filament_flow_ratio\s*=\s*([^\r\n]*)', re.M)
+
+
+def read_sliced_flows(path, head=65536, tail=262144):
+    """The sliced flow ratio of each tool in a G-code file, [] when the file
+    does not say (a hand-written or test file). Reads the top and the
+    end of the file, where slicers put their settings."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read(head)
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            if size > head:
+                f.seek(max(head, size - tail))
+                data += b'\n' + f.read()
+    except (IOError, OSError):
+        return []
+    found = FLOW_RATIO_RE.findall(data.decode('utf-8', 'replace'))
+    if not found:
+        return []
+    flows = []
+    for value in found[-1].split(','):
+        try:
+            flows.append(float(value))
+        except ValueError:
+            flows.append(0.)
+    return flows
 
 
 def load_orca_ids(path=ORCA_IDS_FILE):
@@ -151,6 +186,12 @@ class HarkCfsSlots:
         self.library = {}
         self.slots = {}
         self.revision = 0
+        # Reel flow on/off (saved), a per-print override from
+        # REEL_FLOW ... PRINT=1 (None = none), and the correction in force
+        self.reel_flow = True
+        self.reel_flow_print = None
+        self.flow_applied = None
+        self._sliced = (None, None, [])
         # CFS_TOOL_MAP: tool -> slot set for the next print, and the file it
         # was set for ('' = whatever prints next)
         self.tool_map = {}
@@ -177,7 +218,14 @@ class HarkCfsSlots:
                                  "COLOR=, setting overrides"),
                 ('CFS_SLOT_CLEAR', "Mark a CFS slot as empty: SLOT="),
                 ('CFS_SLOT_APPLY', "Apply a slot's pressure advance: SLOT="),
+                ('REEL_FLOW', "Print with each reel's flow ratio (M221 "
+                              "against the sliced one): ENABLE=0|1 "
+                              "[PRINT=1 for this print only]"),
                 ('CFS_SLOTS_CLOSE', "Close the CFS slot dialog"),
+                ('CFS_SLOT_MENU', "Show what a CFS slot can do: SLOT="),
+                ('CFS_SLOT_ACTION', "Load, unload or calibrate a CFS slot: "
+                                    "SLOT= DO=load|unload|pa|flow|"
+                                    "retraction [CONFIRM=1]"),
                 ('CFS_FILAMENT_SAVE', "Create or update a filament profile: "
                                       "[ID=] [BASE=] NAME= TYPE= BRAND= "
                                       "COLOR= NOZZLE= BED= PA= FLOW= ..."),
@@ -248,6 +296,8 @@ class HarkCfsSlots:
                           for s in SLOTS}
             self.library = {f['id']: f for f in data.get('library', [])}
             self.revision = int(data.get('revision', 0))
+            self.reel_flow = bool(
+                data.get('settings', {}).get('reel_flow', True))
             tm = data.get('tool_map') or {}
             self.tool_map = {t: v for t, v in (tm.get('map') or {}).items()
                              if t in TOOLS and v in map_targets()}
@@ -279,6 +329,7 @@ class HarkCfsSlots:
             with open(tmp, 'w', encoding='utf-8') as f:
                 json.dump({'revision': self.revision, 'slots': self.slots,
                            'library': list(self.library.values()),
+                           'settings': {'reel_flow': self.reel_flow},
                            'tool_map': {'map': self.tool_map,
                                         'file': self.tool_map_file}},
                           f, indent=2, sort_keys=True)
@@ -303,6 +354,10 @@ class HarkCfsSlots:
         return {'slots': {k: dict(v) for k, v in self.slots.items()},
                 'library': [dict(f) for f in self.library.values()],
                 'revision': self.revision, 'materials': self.materials,
+                'reel_flow': self.reel_flow,
+                'reel_flow_print': self.reel_flow_print,
+                'flow_applied': dict(self.flow_applied)
+                                if self.flow_applied else None,
                 # the slot each tool prints from now ('' = it cannot print)
                 'tool_map': tools,
                 # what CFS_TOOL_MAP set, and for which file
@@ -658,6 +713,8 @@ class HarkCfsSlots:
             out += ", %dC" % rec['nozzle_temp']
         if rec.get('pressure_advance'):
             out += ", PA %.3f" % rec['pressure_advance']
+        if rec.get('flow_ratio'):
+            out += ", flow %.2f" % rec['flow_ratio']
         return out + ")"
 
     def _prompt(self, title, lines, buttons, footer):
@@ -761,6 +818,111 @@ class HarkCfsSlots:
             msg = pid.apply_material(rec.get('type', ''))
             if msg:
                 gcmd.respond_info("CFS slot %s: %s" % (slot, msg))
+        self._apply_reel_flow(gcmd, slot, rec)
+
+    # --- reel flow -----------------------------------------------------
+    def _print_file(self):
+        """The file being printed (also while paused), else None."""
+        stats = self.printer.lookup_object('print_stats', None)
+        vsd = self.printer.lookup_object('virtual_sdcard', None)
+        if stats is None or vsd is None:
+            return None
+        state = stats.get_status(self.reactor.monotonic()).get('state')
+        if state not in ('printing', 'paused'):
+            return None
+        return vsd.file_path()
+
+    def _sliced_flows(self, path):
+        try:
+            st = os.stat(path)
+            key = (st.st_size, st.st_mtime)
+        except OSError:
+            return []
+        if self._sliced[:2] != (path, key):
+            self._sliced = (path, key, read_sliced_flows(path))
+        return self._sliced[2]
+
+    def reel_flow_on(self):
+        if self.reel_flow_print is not None:
+            return self.reel_flow_print
+        return self.reel_flow
+
+    def _clear_flow(self):
+        # The last tool's correction must not carry over to this one
+        if self.flow_applied:
+            self.gcode.run_script_from_command("M221 S100")
+        self.flow_applied = None
+
+    def _apply_reel_flow(self, gcmd, slot, rec):
+        path = self._print_file()
+        if not path:
+            return
+        if not self.reel_flow_on():
+            self._clear_flow()
+            return
+        reel = (rec.get('flow_ratio') or 0) if rec.get('loaded') else 0
+        flows = self._sliced_flows(path)
+        tool = CFS_SLOTS.index(slot) if slot in CFS_SLOTS else 0
+        sliced = flows[tool] if tool < len(flows) else 0
+        if reel <= 0 or sliced <= 0:
+            self._clear_flow()
+            if reel > 0:
+                gcmd.respond_info(
+                    "CFS slot %s: the file does not say its flow ratio, so "
+                    "it prints as sliced" % slot)
+            return
+        factor = reel / sliced
+        if not FLOW_LIMITS[0] <= factor <= FLOW_LIMITS[1]:
+            self._clear_flow()
+            gcmd.respond_info(
+                "!! CFS slot %s: reel flow %.3f against the file's %.3f is "
+                "a %.0f%% change, too far to be right: printing as sliced. "
+                "Check the reel's flow ratio." % (slot, reel, sliced,
+                                                  (factor - 1.) * 100.))
+            return
+        self.gcode.run_script_from_command("M221 S%.1f" % (factor * 100.))
+        self.flow_applied = {'slot': slot, 'reel': reel, 'sliced': sliced,
+                             'percent': round(factor * 100., 1)}
+        gcmd.respond_info("CFS slot %s: flow %.3f (reel) against %.3f "
+                          "(sliced): M221 %.1f%%"
+                          % (slot, reel, sliced, factor * 100.))
+
+    def cmd_REEL_FLOW(self, gcmd):
+        if gcmd.get_int('END', 0):
+            # END_PRINT / CANCEL_PRINT: a per-print override ends with the
+            # print (they also put M221 back to 100)
+            self.reel_flow_print = None
+            self.flow_applied = None
+            return
+        enable = gcmd.get_int('ENABLE', None, minval=0, maxval=1)
+        if enable is None:
+            if self.reel_flow_print is not None:
+                state = "%s for this print (saved setting: %s)" % (
+                    "on" if self.reel_flow_print else "off",
+                    "on" if self.reel_flow else "off")
+            else:
+                state = "on" if self.reel_flow else "off"
+            applied = self.flow_applied
+            gcmd.respond_info(
+                "Reel flow: %s%s" % (state, "; now M221 %.1f%% for slot %s"
+                                     % (applied['percent'], applied['slot'])
+                                     if applied else ""))
+            return
+        if gcmd.get_int('PRINT', 0):
+            self.reel_flow_print = bool(enable)
+            gcmd.respond_info("Reel flow %s for this print"
+                              % ("on" if enable else "off"))
+        else:
+            self.reel_flow = bool(enable)
+            self.reel_flow_print = None
+            self._save()
+            gcmd.respond_info(
+                "Reel flow %s: %s" % ("on" if enable else "off",
+                                      "each reel's saved flow ratio prints"
+                                      if enable else
+                                      "files print with the slicer's flow"))
+        if not self.reel_flow_on():
+            self._clear_flow()
 
     # --- filament library ---------------------------------------------
     def _new_id(self, name):
@@ -821,12 +983,193 @@ class HarkCfsSlots:
     # --- prompt dialogs (UIs without the CFS panel) ---------------------
     def cmd_CFS_SLOTS(self, gcmd):
         visible = self.visible_slots()
+        nozzle = self.nozzle_slot()
         self._prompt(
             'CFS slots' if self.cfs_fitted() else 'External spool',
-            [self._describe(s) for s in visible],
-            [('Edit %s' % ('spool' if s == EXTERNAL else s),
-              'CFS_SLOT_EDIT SLOT=%s' % s, 'primary') for s in visible],
+            [self._describe(s) + (" - in the nozzle" if s == nozzle else "")
+             for s in visible],
+            [('Spool' if s == EXTERNAL else 'Slot %s' % s,
+              'CFS_SLOT_MENU SLOT=%s' % s, 'primary') for s in visible],
             [('Close', 'CFS_SLOTS_CLOSE', 'secondary')])
+
+    def cmd_CFS_SLOT_MENU(self, gcmd):
+        slot = self._slot_param(gcmd)
+        buttons = [(label, 'CFS_SLOT_ACTION SLOT=%s DO=%s' % (slot, key),
+                    style) for key, label, _q, _s, style
+                   in self.slot_actions(slot)]
+        buttons.append(('Set filament', 'CFS_SLOT_EDIT SLOT=%s' % slot,
+                        'primary'))
+        if self.slots[slot].get('loaded'):
+            buttons.append(('Empty', 'CFS_SLOT_CLEAR SLOT=%s MENU=1' % slot,
+                            'warning'))
+        self._prompt('External spool' if slot == EXTERNAL
+                     else 'Slot %s' % slot,
+                     [self._describe(slot)], buttons,
+                     [('Back', 'CFS_SLOTS', 'secondary')])
+
+    def cmd_CFS_SLOT_ACTION(self, gcmd):
+        slot = self._slot_param(gcmd)
+        key = gcmd.get('DO').lower()
+        found = [a for a in self.slot_actions(slot) if a[0] == key]
+        if not found:
+            raise gcmd.error("Slot %s cannot %s now (%s)"
+                             % (slot, key, ', '.join(
+                                 a[0] for a in self.slot_actions(slot))
+                                or 'nothing to do'))
+        _key, label, question, script, _style = found[0]
+        if not gcmd.get_int('CONFIRM', 0):
+            self._prompt(label, question.split('\n'),
+                         [('Yes', 'CFS_SLOT_ACTION SLOT=%s DO=%s CONFIRM=1'
+                           % (slot, key), 'primary')],
+                         [('Back', 'CFS_SLOT_MENU SLOT=%s' % slot,
+                           'secondary')])
+            return
+        self.gcode.respond_raw('// action:prompt_end')
+        self.gcode.run_script_from_command(script)
+
+    # --- slot actions: the touchscreen's slot menu, shared by the prompt
+    # dialog and Fluidd's AFC panel (hark_afc) ---------------------------
+    def _object_status(self, name):
+        obj = self.printer.lookup_object(name, None)
+        if obj is None or not hasattr(obj, 'get_status'):
+            return {}
+        try:
+            return obj.get_status(self.reactor.monotonic()) or {}
+        except Exception:
+            logging.exception("hark_cfs_slots: status of %s", name)
+            return {}
+
+    def sensor_detected(self):
+        return bool(self._object_status(
+            'filament_switch_sensor filament_sensor').get(
+                'filament_detected'))
+
+    def active_slot(self):
+        """The CFS slot feeding the nozzle (k2_cfs), or None."""
+        cfs = self.printer.lookup_object('k2_cfs', None)
+        if cfs is None or not self.cfs_fitted():
+            return None
+        active = getattr(cfs, 'status', {}).get('active_slot')
+        return active if active in CFS_SLOTS else None
+
+    def nozzle_slot(self):
+        """The slot whose filament is in the nozzle: the active CFS slot,
+        or E when the rear spool is in (no CFS). None when unknown."""
+        if not self.cfs_fitted():
+            return EXTERNAL if self.sensor_detected() else None
+        return self.active_slot()
+
+    def slot_present(self, slot):
+        """Filament physically in the slot: the CFS's own sensors, the
+        toolhead sensor for the rear spool, else the slot record."""
+        if slot == EXTERNAL:
+            return self.sensor_detected()
+        cfs = self.printer.lookup_object('k2_cfs', None)
+        loaded = getattr(cfs, 'status', {}).get('slots_loaded') \
+            if cfs is not None else None
+        if isinstance(loaded, (list, tuple)) and len(loaded) == 4:
+            return bool(loaded[CFS_SLOTS.index(slot)])
+        return bool(self.slots[slot].get('loaded'))
+
+    def slot_actions(self, slot):
+        """What a slot can do now, as the touchscreen's slot menu offers it:
+        [(key, label, question, script, style)]."""
+        slots = self.slots
+        rec = slots[slot]
+        active = self.active_slot()
+        temp = max(int(rec.get('nozzle_temp') or 0),
+                   int(slots[active].get('nozzle_temp') or 0)
+                   if active else 0, 220)
+        out = []
+        if slot == EXTERNAL:
+            temp = max(int(rec.get('nozzle_temp') or 0), 220)
+            if self.sensor_detected():
+                out.append(('load', 'Load & purge',
+                            "Load and purge the spool?\nHeats to %d C" % temp,
+                            'LOAD_FILAMENT', 'primary'))
+                out.append(('unload', 'Unload',
+                            "Cut and unload the spool?\nHeats to %d C" % temp,
+                            'UNLOAD_FILAMENT', 'warning'))
+                out.append(('pa', 'Calibrate PA',
+                            "Calibrate PA for this spool?\n"
+                            "About 3 min, heats to %d C" % temp,
+                            'PA_CAL_STATIC SLOT=E SAVE=1', 'primary'))
+            else:
+                out.append(('load', 'Load',
+                            "Push the filament in at the back until it"
+                            " stops, then load?\nHeats to %d C" % temp,
+                            'LOAD_FILAMENT', 'primary'))
+        elif rec.get('loaded') and active == slot:
+            out.append(('load', 'Purge',
+                        "Purge slot %s?\nHeats to %d C" % (slot, temp),
+                        'CFS_LOAD_SLOT SLOT=%s' % slot, 'primary'))
+            out.append(('unload', 'Unload',
+                        "Unload slot %s?\nHeats to %d C" % (slot, temp),
+                        'CFS_UNLOAD_ACTIVE', 'warning'))
+            out.append(('pa', 'Calibrate PA',
+                        "Calibrate PA for slot %s?\n"
+                        "About 3 min, heats to %d C" % (slot, temp),
+                        'PA_CAL_STATIC SLOT=%s SAVE=1' % slot, 'primary'))
+        elif rec.get('loaded'):
+            q = ("Load slot %s and purge out %s?\nHeats to %d C"
+                 % (slot, active, temp)) if active else \
+                ("Load slot %s?\nHeats to %d C" % (slot, temp))
+            out.append(('load', 'Load & purge', q,
+                        'CFS_LOAD_SLOT SLOT=%s' % slot, 'primary'))
+            # With PA on load switched on, the load measures it already
+            auto = self._object_status('gcode_macro _PA_AUTO').get('on_load')
+            out.append(('pa', 'Calibrate PA',
+                        "Load slot %s, then calibrate PA?\n"
+                        "About 5 min, heats to %d C" % (slot, temp),
+                        ('CFS_LOAD_SLOT SLOT=%s' % slot) if auto else
+                        'CFS_LOAD_SLOT SLOT=%s COOL=0\nPA_CAL_STATIC SLOT=%s'
+                        ' SAVE=1' % (slot, slot), 'primary'))
+        if rec.get('loaded'):
+            what = "the external spool" if slot == EXTERNAL \
+                else "slot %s" % slot
+            out.append(('flow', 'Flow test',
+                        "Print flow pads for %s?\nAbout 20 min. Is the bed"
+                        " clear?" % what,
+                        'CALIBRATE_FLOW SLOT=%s' % slot, 'primary'))
+            out.append(('retraction', 'Retraction test',
+                        "Print a retraction test for %s?\nAbout 25 min. Is"
+                        " the bed clear?" % what,
+                        'CALIBRATE_RETRACTION SLOT=%s' % slot, 'primary'))
+        return out
+
+    def update_slot(self, slot, colour=None, material=None, weight=None,
+                    nozzle=None, bed=None):
+        """Change a slot from a UI that sets fields one at a time (Fluidd's
+        AFC panel). MATERIAL is a filament name (Hyper PLA) or a type (PLA:
+        the Generic filament of that type, keeping the colour)."""
+        rec = dict(self.slots[slot])
+        if colour is not None:
+            rec['color'] = _norm_colour(colour)
+        if material:
+            fil = self._find_filament(material)
+            if fil is None:
+                mtype = material.strip().upper()
+                if mtype != (rec.get('type') or '').upper():
+                    fil = self._find_filament('Generic ' + mtype)
+                    if fil is None or fil['type'].upper() != mtype:
+                        fil = None
+                        rec['type'] = material.strip()
+                        rec['name'] = rec.get('name') or material.strip()
+            if fil is not None:
+                keep = rec.get('color') or ''
+                rec = self._slot_record(fil, colour=keep)
+        if weight is not None:
+            rec['weight'] = max(0., float(weight))
+        if nozzle is not None:
+            rec['nozzle_temp'] = int(nozzle)
+        if bed is not None:
+            rec['bed_temp'] = int(bed)
+        if rec.get('name') and rec.get('type'):
+            rec['loaded'] = True
+        rec['source'] = 'manual'
+        self.slots[slot] = rec
+        self._save()
+        return self._describe(slot)
 
     def cmd_CFS_SLOTS_CLOSE(self, gcmd):
         self.gcode.respond_raw('// action:prompt_end')
