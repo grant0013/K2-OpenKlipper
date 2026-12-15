@@ -107,6 +107,14 @@
   runs out, and reports what it reached. A 105 C bed took a K2 chamber from
   39 to 43.8 C in 15 min, and an ASA test bar printed flat with it. The K2 has no chamber heater, so keep the lid shut. Off on the
   K2 Plus, which heats its chamber itself.
+- **Power-loss recovery no longer pauses the printer while it saves.** The
+  journal used to be written and synced to disk inside Klipper's main loop
+  every 10 seconds. When the host's disk was busy with something else (a
+  package update, TRIM) one save took over a second, and on the Ender 5 Plus
+  port that stopped a 13 hour print with "Timer too close". The save now runs
+  on its own thread; only building the text stays in the main loop. A save
+  that takes over half a second is logged, and the last one still reaches the
+  disk on a restart.
 
 ## v0.4.25-alpha.1 (2026-11-09)
 
