@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-K2 Plus safety fixes from user reports (thanks @mylife4aiurr). Tested
-offline only (unit tests, config generator); not yet run on a K2 Plus.
+K2 Plus safety fixes from user reports (thanks @mylife4aiurr, who also
+tested them on a K2 Plus: start-up, bottom reference, Z taps and a 56 minute
+ABS print). The refused false tap (#27) has only been tested offline.
 
 - **K2 Plus: Z can no longer drive the bed into its bottom stop** (#28).
   `position_max` was 360, but stock keeps moves 10 mm short of that and the
