@@ -206,9 +206,9 @@ only so far (unit tests, macros rendered from both configs).
   load waited out its slow 5 mm extruder move (5 s) before sending the stop,
   and the box could keep pushing meanwhile. That is the likely cause of the
   PTFE tube being forced out of the buffer, followed by BUFFER_NOT_FULL. The
-  stop now goes out as soon as the move is queued, as in stock. Tested
-  offline only.
-
+  stop now goes out as soon as the move is queued, as in stock. Loads
+  and changes filament normally on the maintainer's K2; not yet confirmed as
+  the cure for #31.
 
 ## v0.4.25-alpha.1 (2026-11-09)
 
