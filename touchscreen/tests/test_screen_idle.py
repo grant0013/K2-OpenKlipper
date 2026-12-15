@@ -69,7 +69,9 @@ class ScreenIdleTests(unittest.TestCase):
         self.assertEqual(prefs["light_off"], 600)
 
     def test_light_preference_rearms_or_cancels_existing_countdown(self):
-        settings = dict(self.s.settings, **{"gcode_macro _LIGHT_IDLE": {}})
+        settings = dict(
+            self.s.settings, **{"gcode_macro _light_idle": {"variable_off_after": "0"}}
+        )
         with mock.patch.object(self.s, "gcode") as gcode:
             self.s.preference({"key": "light_off", "value": 0}, self.s.status, settings)
             self.assertEqual(

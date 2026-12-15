@@ -142,9 +142,7 @@ class BackendReview(unittest.TestCase):
         self.mr.run_gcode.assert_called_with("G28")
 
     def test_lowercase_macro_settings_advertise_print_calibration(self):
-        self.s.settings["gcode_macro start_print"] = self.s.settings.pop(
-            "gcode_macro START_PRINT"
-        )
+        self.assertIn("gcode_macro start_print", self.s.settings)
         self.assertTrue(self.s.snapshot()["calibrate_before_print"])
 
     def test_preload_runs_once_after_ready_connection(self):

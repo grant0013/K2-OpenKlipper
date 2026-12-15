@@ -49,8 +49,9 @@ def settings():
         "stepper_x": {"position_min": -9, "position_max": 352.5},
         "stepper_y": {"position_min": 0, "position_max": 350},
         "stepper_z": {"position_min": -10, "position_max": 360},
-        "gcode_macro START_PRINT": {"variable_screen_full_mesh": 0},
-        "gcode_macro _RUNOUT_REFILL": {"variable_enabled": 1},
+        # Klipper reports section names in lower case here (unlike status)
+        "gcode_macro start_print": {"variable_screen_full_mesh": 0},
+        "gcode_macro _runout_refill": {"variable_enabled": 1},
         "fan": {},
         "heater_fan hotend_fan": {},
         "output_pin chamber_led": {},
@@ -526,7 +527,7 @@ class ServiceTests(unittest.TestCase):
         self.s.settings.update(
             {
                 "idle_timeout": {"timeout": 1800.0},
-                "gcode_macro _LIGHT_IDLE": {"variable_off_after": "0"},
+                "gcode_macro _light_idle": {"variable_off_after": "0"},
             }
         )
         self.s.settings_refresh_needed = False
@@ -551,6 +552,18 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaises(EOFError):
             self.s.stream_message({"method": "notify_klippy_ready"})
         self.assertIn("SET_IDLE_TIMEOUT", self.restore(now=300))
+
+    def test_macro_settings_are_found_by_klippers_lower_case_names(self):
+        self.config["gcode_macro _light_idle"] = {"variable_off_after": "0"}
+        self.s.settings = copy.deepcopy(self.config)
+        self.run_action("preference", key="light_off", value=600)
+        self.assertIn(
+            "VARIABLE=off_after VALUE=600", self.mr.run_gcode.call_args_list[0].args[0]
+        )
+        self.run_action("preference", key="cfs_auto_refill", value=True)
+        self.assertIn("_RUNOUT_REFILL", self.mr.run_gcode.call_args.args[0])
+        self.run_action("light")
+        self.assertIn("_LIGHT_IDLE", self.mr.run_gcode.call_args.args[0])
 
     def test_values_set_elsewhere_are_not_overridden(self):
         self.assertEqual(self.restore(light=600, idle=900.0), "")
@@ -593,7 +606,7 @@ class ServiceTests(unittest.TestCase):
         self.s.status["gcode_macro _RUNOUT_REFILL"]["enabled"] = 1
         self.assertTrue(self.s.current_preferences()["cfs_auto_refill"])
         self.s.status.pop("gcode_macro _RUNOUT_REFILL")
-        self.s.settings["gcode_macro _RUNOUT_REFILL"]["variable_enabled"] = 0
+        self.s.settings["gcode_macro _runout_refill"]["variable_enabled"] = 0
         self.assertFalse(self.s.current_preferences()["cfs_auto_refill"])
 
     def test_background_refresh_failure_does_not_disconnect_live_printer(self):
