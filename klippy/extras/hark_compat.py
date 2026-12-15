@@ -8,9 +8,12 @@
 # 2) HARK_DUMP_DICTS gcode: writes each connected MCU's decompressed data
 #    dictionary (JSON) to /mnt/UDISK/mainline-klipper/dicts/<name>.dict for
 #    offline protocol analysis (motor opcode decode, batch-mode config checks).
+# 3) HARK_LOG MSG=...: write a line to klippy.log only (not the console), for
+#    macro details that are worth keeping but too noisy to show (#15).
 #
 # Enable with:  [hark_compat]
 
+import logging
 import os
 
 DICT_DIR = "/mnt/UDISK/mainline-klipper/dicts"
@@ -24,6 +27,8 @@ class HarkCompat:
         gcode = self.printer.lookup_object('gcode')
         gcode.register_command('HARK_DUMP_DICTS', self.cmd_HARK_DUMP_DICTS,
                                desc="Write MCU data dictionaries to disk")
+        gcode.register_command('HARK_LOG', self.cmd_HARK_LOG,
+                               desc="Write a line to klippy.log only")
 
     def _handle_shakehands(self, web_request):
         state_message, state = self.printer.get_state_message()
@@ -33,6 +38,9 @@ class HarkCompat:
             'shakehands_id': web_request.id,
             'curtime': self.printer.get_reactor().monotonic(),
         })
+
+    def cmd_HARK_LOG(self, gcmd):
+        logging.info("HARK_LOG: %s", gcmd.get('MSG', ''))
 
     def cmd_HARK_DUMP_DICTS(self, gcmd):
         try:

@@ -145,6 +145,28 @@ Then check the full homing sequence that every print starts with:
 
 Send the output of all three.
 
+### Note: G28 Z outside a print undoes Z_TILT_ADJUST
+
+On the K2 Plus, `G28` with Z outside a print first re-aligns both Z motors
+on the bottom switches (`KZ_ALIGN_BOTTOM`). That is deliberate, so Z always
+starts from a known point, but it also removes the levelling that a
+`Z_TILT_ADJUST` just before it applied. Prints are not affected: every
+print levels again after homing.
+
+If you level with `Z_TILT_ADJUST` by hand and then want to measure the bed
+(for example to check the corner screws), re-zero Z with a nozzle tap at
+the bed centre (where `G28` taps) instead of `G28 Z`, so the levelling
+stays in place:
+
+    Z_TILT_ADJUST
+    G90
+    G1 Z5 F600
+    G1 X175 Y175 F6000
+    PRTOUCH_HOME_Z PROBE_SPEED=1
+    G1 Z5 F600
+
+Thanks to mylife4aiurr for finding this (issue #7).
+
 ## Step 7: the rear cleaning strip
 
 Stock taps for height around X150 Y355, left of the strip, so the nozzle

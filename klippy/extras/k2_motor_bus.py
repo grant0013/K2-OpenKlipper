@@ -124,6 +124,11 @@ WAKE = (0x00, 0x0e, 0x01)
 HANDSHAKE = (0x00, 0x0e, 0x02)
 STATUS = (0x00, 0x0c, 0x0b)
 CLEAR_ERRORS = (0x00, 0x0c, 0x05)
+REBOOT = (0x00, 0x01)
+# Seconds for a motor to let go of its stall flag after leaving homing mode,
+# and to come back after a reboot
+STALL_RELEASE_WAIT = 0.3
+REBOOT_WAIT = 1.0
 END_PARAM_READ = (0x00, 0x06, 0x03)
 # Flash parameters stock reads back from each X/Y motor at start-up
 PARAM_IDS = (0x09, 0x0a, 0x19, 0x46, 0x56, 0x57, 0x66, 0x67, 0x74, 0x76,
@@ -171,6 +176,9 @@ class K2MotorBus:
         self.extruder_addr = self.extruder_addrs[0]
         self.motors = {}
         self.motors_ready = not self.init_motors
+        # True from klippy:ready until the start-up wake has finished, so
+        # MOTOR_WAIT_READY (G28) can wait for it instead of failing (#7)
+        self.waking = False
         self.cfs_addr = config.getint('cfs_addr', 1, minval=1, maxval=127)
         uniid = config.get('cfs_uniid', '').replace(' ', '')
         self.cfs_uniid = bytes.fromhex(uniid) if uniid else None
@@ -247,6 +255,9 @@ class K2MotorBus:
                                desc="Send raw frame on the motor RS485 bus")
         gcode.register_command('MOTOR_INIT', self.cmd_MOTOR_INIT,
                                desc="Wake the closed-loop motors")
+        gcode.register_command('MOTOR_WAIT_READY', self.cmd_MOTOR_WAIT_READY,
+                               desc="Wait for the start-up motor wake, or "
+                                    "fail if the motors are not ready")
         gcode.register_command('MOTOR_FAULTS', self.cmd_MOTOR_FAULTS,
                                desc="Read and decode X/Y/E motor protection")
         gcode.register_command('MOTOR_CLEAR_FAULTS',
@@ -267,6 +278,8 @@ class K2MotorBus:
                                desc="Sample a motor's live values to a CSV")
         gcode.register_command('MOTOR_LOG_STOP', self.cmd_MOTOR_LOG_STOP,
                                desc="Stop the motor log and write the CSV")
+        self.printer.register_event_handler("homing:homing_move_end",
+                                            self._homing_move_end)
         self.printer.register_event_handler("klippy:disconnect",
                                             self._close)
 
@@ -469,11 +482,16 @@ class K2MotorBus:
 
     # --- motor wake-up ---
     def _handle_ready(self):
+        if self.init_motors:
+            self.waking = True
         self.reactor.register_callback(lambda eventtime: self._start_up())
 
     def _start_up(self):
         if self.init_motors:
-            self.wake_motors()
+            try:
+                self.wake_motors()
+            finally:
+                self.waking = False
         if self.cfs_detect:
             self.address_cfs()
         if self.temp_poll_interval:
@@ -995,6 +1013,9 @@ class K2MotorBus:
             # Their homing start: a fault latched from before must not be
             # mistaken for the stall that ends the homing move
             before, after, persistent = self.recover_faults(('x', 'y'))
+            stuck = self._stalled(after)
+            if stuck:
+                self._release_stall(gcmd, stuck)
             if persistent:
                 msg = ("motor error still latched after a clear: %s"
                        % (self.describe_faults(persistent),))
@@ -1030,6 +1051,54 @@ class K2MotorBus:
                 raise gcmd.error("MOTOR_STALL_MODE: %s. Homing stopped"
                                  % (msg,))
             gcmd.respond_raw("!! MOTOR_STALL_MODE: %s" % (msg,))
+
+    @staticmethod
+    def _stalled(details):
+        return sorted(n for n, d in details.items() if d and d['stalled'])
+
+    def _release_stall(self, gcmd, names):
+        """A stall flag left by an earlier homing holds the endstop pin, so
+        every G28 fails with 'still triggered after retract' (11-09, needed a
+        power cycle). Leave homing mode and clear it, then reboot the
+        controller if that was not enough."""
+        label = ", ".join(n.upper() for n in names)
+        logging.warning("k2_motor_bus: stall flag still set on %s", label)
+        gcmd.respond_info("Motor %s: stall flag left from before, "
+                          "releasing it" % (label,))
+        self.set_stall_mode(2)
+        self._pause(STALL_RELEASE_WAIT)
+        for name in names:
+            self.clear_faults(name)
+        left = self._stalled(dict((n, self.query_protection(n))
+                                  for n in names))
+        if left:
+            logging.warning("k2_motor_bus: rebooting controller %s", left)
+            for name in left:
+                self.xfer(self.motor_addr(name), REBOOT, timeout=.05)
+            self._pause(REBOOT_WAIT)
+            self.wake_motors()
+            left = self._stalled(dict((n, self.query_protection(n))
+                                      for n in left))
+        if left:
+            raise gcmd.error(
+                "Motor %s: the stall flag will not release. Homing stopped; "
+                "check the axis moves freely, then power cycle"
+                % (", ".join(n.upper() for n in left),))
+        logging.info("k2_motor_bus: stall flag released on %s", label)
+        gcmd.respond_info("Motor %s: stall flag released" % (label,))
+
+    def _homing_move_end(self, hmove):
+        """Log how far a stall-homing move went: one that stops short shows
+        where a false or real stall happened."""
+        if not self.stall_armed:
+            return
+        for sp in hmove.stepper_positions:
+            if sp.halt_pos is None:
+                continue
+            logging.info("k2_motor_bus: homing move %s %.2f mm",
+                         sp.stepper_name,
+                         (sp.halt_pos - sp.start_pos)
+                         * sp.stepper.get_step_dist())
 
     def cmd_MOTOR_FAULTS(self, gcmd):
         lines = []
@@ -1085,6 +1154,29 @@ class K2MotorBus:
         else:
             msg = "0x%02x (as expected)" % (addr,)
         gcmd.respond_info("Extruder motor controller address: %s" % (msg,))
+
+    def wait_ready(self, timeout):
+        """Wait while the start-up wake is still running (about 10 s after
+        klippy:ready). True once the motors are ready; False straight away
+        if no wake is running, or when timeout runs out."""
+        end = self.reactor.monotonic() + timeout
+        while not self.motors_ready and self.waking:
+            now = self.reactor.monotonic()
+            if now >= end:
+                break
+            self.reactor.pause(min(now + .25, end))
+        return self.motors_ready
+
+    def cmd_MOTOR_WAIT_READY(self, gcmd):
+        timeout = gcmd.get_float('TIMEOUT', 30., minval=0., maxval=120.)
+        if self.motors_ready:
+            return
+        if self.waking:
+            gcmd.respond_info("Waiting for the X/Y/E motors to wake up")
+        if not self.wait_ready(timeout):
+            raise gcmd.error(
+                "The X/Y/E motors did not wake up (see k2_motor_bus in "
+                "klippy.log). Run MOTOR_INIT, or restart the printer.")
 
     def cmd_MOTOR_INIT(self, gcmd):
         ok = self.wake_motors()

@@ -38,20 +38,21 @@ esac
 say() { echo "==> $*"; }
 die() { echo "STOPPED: $*" >&2; exit 1; }
 
-# Remove master-server, upgrade-server and Monitor from APP_LIST in Creality's
+# Remove master-server, upgrade-server, Monitor and app-server from APP_LIST in Creality's
 # /etc/init.d/app (in place; the original is backed up). --check only tests
 # that the file has the expected APP_LIST. Prints: ok, already, or an error.
 appinit_edit() {
     python3 - "$1" "${2:-}" <<'PY'
 import re, sys
 path, mode = sys.argv[1], sys.argv[2]
-DROP = ("$BIN_PATH/$MASTER_SERVER", "$BIN_PATH/$UPGRADE_SERVER", "$BIN_PATH/$MONITOR")
+DROP = ("$BIN_PATH/$MASTER_SERVER", "$BIN_PATH/$UPGRADE_SERVER", "$BIN_PATH/$MONITOR",
+        "$BIN_PATH/$APP_SERVER")
 try:
     text = open(path).read()
 except OSError as e:
     print("cannot read %s: %s" % (path, e)); sys.exit(1)
 m = re.search(r'^APP_LIST="(.*?)"', text, re.S | re.M)
-if not m or "$BIN_PATH/$APP_SERVER" not in m.group(1):
+if not m or "$BIN_PATH/$WIFI_SERVER" not in m.group(1):
     print("unexpected APP_LIST in %s" % path); sys.exit(1)
 body = m.group(1)
 if not any(d in body for d in DROP):
@@ -558,12 +559,14 @@ if ! nginx -t -c /etc/nginx/nginx.conf.okl-new >/dev/null 2>&1; then
 fi
 mv /etc/nginx/nginx.conf.okl-new /etc/nginx/nginx.conf
 
-# Creality's master-server and Monitor would fight Klipper for the printer, and
-# upgrade-server would let an OTA wipe this install.
+# Creality's master-server and Monitor would fight Klipper for the printer,
+# upgrade-server would let an OTA wipe this install, and app-server is the
+# Creality Cloud client: without master-server it cannot run the printer, it
+# only keeps an MQTT link to Creality's servers and uploads logs (issue #32).
 RESULT=$(appinit_edit /etc/init.d/app)
 case "$RESULT" in
-    ok) echo "    /etc/init.d/app: master-server, Monitor and upgrade-server removed from APP_LIST" ;;
-    already) echo "    /etc/init.d/app: master-server, Monitor and upgrade-server already off" ;;
+    ok) echo "    /etc/init.d/app: master-server, Monitor, upgrade-server and app-server (Creality Cloud) removed from APP_LIST" ;;
+    already) echo "    /etc/init.d/app: master-server, Monitor, upgrade-server and app-server already off" ;;
     *) die "editing /etc/init.d/app failed: $RESULT (backup in $BACKUP)" ;;
 esac
 
@@ -581,7 +584,9 @@ touch "$FLAGS/boot-mainline"
 
 # ---------------------------------------------------------------- start
 say "Starting"
-killall -9 master-server Monitor upgrade-server 2>/dev/null || true
+killall -9 master-server Monitor upgrade-server app-server 2>/dev/null || true
+# Creality's log uploader (started through /usr/bin/report.sh; issue #32)
+killall log_main 2>/dev/null || true
 /etc/init.d/moonraker stop >/dev/null 2>&1 || true
 /etc/init.d/moonraker disable >/dev/null 2>&1 || true
 /etc/init.d/moonraker-mainline enable >/dev/null 2>&1

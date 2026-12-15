@@ -41,6 +41,7 @@ import json
 import logging
 import math
 import os
+import threading
 import time
 import uuid
 
@@ -65,6 +66,104 @@ class _LineWatch:
 HEIGHT_MARGIN = 1.
 
 
+class _JournalWriter:
+    """Writes and deletes the journal on its own thread, in order.
+
+    Each write ends in an fsync. During other heavy disk work on the host
+    (package updates, online TRIM) one fsync took over a second, and in the
+    reactor that stopped motion planning: "Timer too close" ended a 13 hour
+    print on 24 Nov 2026. Only the JSON text is built on the reactor now.
+    """
+
+    def __init__(self, state_path):
+        self.state_path = state_path
+        self.cond = threading.Condition()
+        self.ops = []          # ('write', text) / ('delete', None), in order
+        self.busy = False
+        self.running = True
+        self.last_error = ''
+        self.thread = threading.Thread(
+            target=self._run, name='hark_plr_journal', daemon=True)
+        self.thread.start()
+
+    def write(self, text):
+        with self.cond:
+            # Only the newest journal matters: replace a write still waiting
+            if self.ops and self.ops[-1][0] == 'write':
+                self.ops[-1] = ('write', text)
+            else:
+                self.ops.append(('write', text))
+            self.cond.notify_all()
+
+    def delete(self):
+        with self.cond:
+            # Writes still waiting would only bring the journal back
+            self.ops = [('delete', None)]
+            self.cond.notify_all()
+
+    def wait_idle(self, timeout=5.):
+        end = time.monotonic() + timeout
+        with self.cond:
+            while self.ops or self.busy:
+                left = end - time.monotonic()
+                if left <= 0.:
+                    return False
+                self.cond.wait(left)
+        return True
+
+    def close(self, timeout=5.):
+        # klippy:disconnect (restart or exit): finish what is queued, so the
+        # last checkpoint before a shutdown still reaches the disk
+        with self.cond:
+            self.running = False
+            self.cond.notify_all()
+        self.thread.join(timeout)
+
+    def _run(self):
+        while True:
+            with self.cond:
+                while not self.ops and self.running:
+                    self.cond.wait()
+                if not self.ops:
+                    return
+                op, text = self.ops.pop(0)
+                self.busy = True
+            start = time.monotonic()
+            error = ''
+            try:
+                if op == 'write':
+                    self._write(text)
+                else:
+                    self._delete()
+            except Exception as exc:
+                logging.exception("hark_plr: journal %s failed", op)
+                error = str(exc)[:200]
+            took = time.monotonic() - start
+            if took > .5:
+                logging.info("hark_plr: journal %s took %.2fs (off the"
+                             " reactor, motion unaffected)", op, took)
+            with self.cond:
+                self.busy = False
+                if error:
+                    self.last_error = error
+                self.cond.notify_all()
+
+    def _write(self, text):
+        tmp = self.state_path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.state_path)
+
+    def _delete(self):
+        for path in (self.state_path, self.state_path + '.tmp'):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
 class HarkPLR:
     def __init__(self, config):
         self.printer = config.get_printer()
@@ -76,6 +175,7 @@ class HarkPLR:
                 os.path.dirname(config_file)
                 or '/mnt/UDISK/printer_data_mainline/config',
                 'hark_plr.json'))
+        self.writer = _JournalWriter(self.state_path)
         self.enabled = config.getboolean('enabled', True)
         self.candidate_interval = config.getfloat(
             'candidate_interval', .5, minval=.1, maxval=5.)
@@ -105,12 +205,17 @@ class HarkPLR:
         self.max_z = 0.
         self.was_state = None
         self.resuming = False
+        # A PLR_RESUME is running (its restore takes minutes): a second
+        # one, e.g. from the touchscreen, must not start
+        self.resume_busy = False
         self.journal = None
         self.timer = None
         self.status = {'enabled': self.enabled, 'available': False,
                        'filename': '', 'z': 0., 'saved_at': 0.,
                        'checkpoints': 0, 'last_error': ''}
         self.printer.register_event_handler('klippy:ready', self._ready)
+        self.printer.register_event_handler('klippy:disconnect',
+                                            self.writer.close)
         for name, fn, desc in (
                 ('PLR_STATUS', self.cmd_PLR_STATUS,
                  "Report the power-loss recovery journal"),
@@ -123,6 +228,8 @@ class HarkPLR:
     # --- journal ---------------------------------------------------------
 
     def _read_journal(self):
+        # Let a write or delete still on the journal thread land first
+        self.writer.wait_idle()
         try:
             with open(self.state_path, encoding='utf-8') as f:
                 data = json.load(f)
@@ -133,19 +240,12 @@ class HarkPLR:
         return data
 
     def _write_journal(self, data):
-        tmp = self.state_path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(data, f)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, self.state_path)
+        # Serialised here so later changes to the dicts can't leak in; the
+        # disk write and fsync run on the journal thread
+        self.writer.write(json.dumps(data))
 
     def _delete_journal(self):
-        for path in (self.state_path, self.state_path + '.tmp'):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+        self.writer.delete()
         self.journal = None
         self.status.update(available=False, filename='', z=0.,
                            saved_at=0.)
@@ -164,6 +264,8 @@ class HarkPLR:
         self.v_sd = self.printer.lookup_object('virtual_sdcard')
         self.gcode_move = self.printer.lookup_object('gcode_move')
         self.toolhead = self.printer.lookup_object('toolhead')
+        self.excl = self.printer.lookup_object('exclude_object', None)
+        self.pid = self.printer.lookup_object('hark_pid_profiles', None)
         journal = self._read_journal()
         if journal is not None:
             self._offer(journal)
@@ -186,6 +288,9 @@ class HarkPLR:
         except Exception as exc:
             logging.exception("hark_plr: checkpoint failed")
             self.status['last_error'] = str(exc)[:200]
+        if self.writer.last_error:
+            self.status['last_error'] = self.writer.last_error
+            self.writer.last_error = ''
         return eventtime + self.candidate_interval
 
     def _follow(self, eventtime):
@@ -244,6 +349,8 @@ class HarkPLR:
         status = self.toolhead.get_status(eventtime)
         candidate = {
             'file_position': self.v_sd.next_file_position,
+            'object': (self.excl.current_object if self.excl is not None
+                       else None),
             'done_by': status['print_time'] + self.mature_margin,
             'gcode': {
                 'absolute_coord': gm.absolute_coord,
@@ -278,6 +385,7 @@ class HarkPLR:
                      'position': safe['file_position']},
             'gcode': safe['gcode'],
             'max_z': self.max_z,
+            'current_object': safe.get('object'),
         }
         data.update(self._machine_state(eventtime))
         self._write_journal(data)
@@ -327,6 +435,22 @@ class HarkPLR:
             cs = cfs.get_status(eventtime)
             slot = cs.get('feed_slot') or cs.get('active_slot')
         out['cfs_slot'] = slot
+        # M23 on resume clears the file's object list (defined only at
+        # its start): keep it, so objects can still be excluded
+        out['objects'] = ([dict(o) for o in self.excl.objects]
+                          if self.excl is not None else [])
+        out['pid_profile'] = (self.pid.active.get('extruder')
+                              if self.pid is not None else None)
+        out['max_flow'] = ext.get('max_flow', 0.) or 0.
+        macros = {}
+        for m in ('_FILAMENT_PROFILE',):
+            obj = self.printer.lookup_object('gcode_macro ' + m, None)
+            if obj is not None:
+                try:
+                    macros[m] = json.loads(json.dumps(obj.variables))
+                except (TypeError, ValueError):
+                    pass
+        out['macro_vars'] = macros
         out['z_frame'] = self._z_frame()
         return out
 
@@ -429,6 +553,9 @@ class HarkPLR:
                 "PLR_RESUME moves the bed and heats up: check the part is"
                 " still stuck down and nothing is on the bed around it,"
                 " then PLR_RESUME CONFIRM=1")
+        if self.resume_busy or self.resuming or self.v_sd.is_active():
+            raise gcmd.error("Cannot resume: a resume or a print is already"
+                             " running")
         journal = self.journal or self._read_journal()
         if journal is None:
             raise gcmd.error("No interrupted print to resume")
@@ -436,6 +563,20 @@ class HarkPLR:
             path = self._validate(journal)
         except ValueError as exc:
             raise gcmd.error("Cannot resume: %s" % exc)
+        self.resume_busy = True
+        # The touchscreen stops offering it while this runs
+        self.status['available'] = False
+        try:
+            self._resume(gcmd, journal, path)
+        except Exception:
+            self.resuming = False
+            if self._read_journal() is not None:
+                self.status['available'] = True
+            raise
+        finally:
+            self.resume_busy = False
+
+    def _resume(self, gcmd, journal, path):
         try:
             self._restore(gcmd, journal)
         except Exception as exc:
@@ -457,9 +598,19 @@ class HarkPLR:
         self.last_written = None
         self._run("M23 %s" % (path,))
         self._run("M26 S%d" % (journal['file']['position'],))
-        # After M23, which clears the excluded list along with the file
+        # After M23, which clears the objects and the excluded list along
+        # with the file
+        if self.excl is not None and journal.get('objects'):
+            self.excl.objects = sorted(
+                (dict(o) for o in journal['objects']),
+                key=lambda o: o['name'])
         for name in journal.get('excluded') or []:
             self._run("EXCLUDE_OBJECT NAME=%s" % name)
+        if journal.get('current_object'):
+            # The file carries on inside this object: its END would not
+            # match otherwise
+            self._run("EXCLUDE_OBJECT_START NAME=%s"
+                      % journal['current_object'])
         self.status['available'] = False
         gcmd.respond_info("Power-loss recovery: carrying on with %s" % path)
         self._run("M24")
@@ -479,6 +630,15 @@ class HarkPLR:
         # Everything a resume needs from the slicer's start is in the
         # journal; start from plain defaults
         self._run("M107\nM220 S100\nM221 S100\nG90\nM83")
+        # The material's hotend PID (START_PRINT loaded it; a restart
+        # forgets it): the default gains swing +-1.5C at PETG/ASA heat
+        prof = journal.get('pid_profile')
+        if self.pid is not None and prof and prof != 'default':
+            try:
+                self.pid.load('extruder', prof)
+            except Exception as exc:
+                gcmd.respond_info("Power-loss recovery: PID profile %s not"
+                                  " loaded (%s)" % (prof, exc))
         if chamber > 40. and self.printer.lookup_object(
                 'heater_generic chamber_heater', None) is not None:
             self._run("CHAMBER_HEAT TARGET=%.1f" % chamber)
@@ -490,7 +650,7 @@ class HarkPLR:
             self._run("M190 S%.1f" % bed)
         gcmd.respond_info("Power-loss recovery: heating the nozzle to %.0fC"
                           " to free it from the part" % nozzle)
-        self._run("M109 S%.1f" % nozzle)
+        self._wait_nozzle(nozzle)
         # Z from the bottom switches (the bed goes away from the nozzle),
         # then into the frame the print used. Off the part now, so it can
         # wait at standby for the moves that follow
@@ -511,7 +671,7 @@ class HarkPLR:
         # Heat and prime: the print's filament fresh at the nozzle
         gcmd.respond_info("Power-loss recovery: heating the nozzle to %.0fC"
                           % nozzle)
-        self._run("M109 S%.1f" % nozzle)
+        self._wait_nozzle(nozzle)
         slot = journal.get('cfs_slot')
         if cfs is not None and cfs.fitted and slot:
             self._run("CFS_CHANGE_SLOT SLOT=%s CONFIRM=1" % slot)
@@ -534,12 +694,46 @@ class HarkPLR:
                   % (saved[0], saved[1], self.travel_speed * 60.,
                      saved[2], self.z_speed * 60.))
         self._restore_gcode_state(g)
+        self._restore_print_values(gcmd, journal)
         for name, speed in (journal.get('fans') or {}).items():
             if name == 'fan':
                 self._run("M106 S%d" % round(float(speed) * 255.))
             else:
                 self._run("SET_FAN_SPEED FAN=%s SPEED=%.3f"
                           % (name.split()[-1], float(speed)))
+
+    def _restore_print_values(self, gcmd, journal):
+        # Set by START_PRINT for this print and lost on a restart: the
+        # flow cap, the filament profile (slot temperatures and fan cap the
+        # file's own M104/M106 are mapped to) and the chamber fan loop
+        try:
+            flow = float(journal.get('max_flow') or 0.)
+            if flow > 0.:
+                self._run("SET_MAX_FLOW FLOW=%.2f" % flow)
+            for m, v in (journal.get('macro_vars') or {}).items():
+                obj = self.printer.lookup_object('gcode_macro ' + m, None)
+                if obj is not None and isinstance(v, dict):
+                    keep = dict(obj.variables)
+                    keep.update((k, val) for k, val in v.items()
+                                if k in keep)
+                    obj.variables = keep
+            if self.printer.lookup_object(
+                    'delayed_gcode _CHAMBER_FAN_LOOP', None) is not None:
+                self._run("UPDATE_DELAYED_GCODE ID=_CHAMBER_FAN_LOOP"
+                          " DURATION=10")
+        except Exception as exc:
+            logging.exception("hark_plr: print values not restored")
+            gcmd.respond_info("Power-loss recovery: some print settings not"
+                              " restored (%s)" % exc)
+
+    def _wait_nozzle(self, nozzle):
+        # M109 also waits for the temperature to stop moving (PID settle),
+        # and a nozzle resting on the part can swing +-1.5C for minutes:
+        # within 3C is enough here
+        self._run("M104 S%.1f\nTEMPERATURE_WAIT SENSOR=extruder MINIMUM=%.1f"
+                  % (nozzle, nozzle - 3.))
+        if self.printer.is_shutdown():
+            raise self.printer.command_error("the printer shut down")
 
     def _apply_z_frame(self, gcmd, frame):
         motors = frame['motors']

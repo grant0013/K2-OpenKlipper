@@ -2,6 +2,214 @@
 
 ## Unreleased
 
+- **Fixes that ran on the maintainer's K2 but were never committed.** Since
+  November the maintainer's own K2 has run a hand-merged build. Everything it
+  had that the repo didn't is now here:
+  - Excluding a big object no longer stops the print with "Timer too close":
+    skipping thousands of lines could take the host longer than the motion
+    buffer, and the next move was timed in the past.
+  - A stall flag left from an earlier homing no longer makes every `G28`
+    fail with "still triggered after retract" until a power cycle. Homing
+    leaves stall mode even when it fails (`RUN_SAFE`), a stuck flag is
+    cleared, and the motor controller is rebooted if clearing is not enough.
+  - CFS: `CFS_GRAB` (feed a newly inserted spool to its own sensor and park
+    it; `grab_on_insert`, off by default), `CFS_MOTOR_SPEED` (feeder and hub
+    speeds, so a fast feeder rewind doesn't fight the hub), a refeed after a
+    failed cut, and an optional unload into the chute when a print completes
+    (`[k2_cfs] end_print_unload: True`; the nozzle stays hot for it).
+  - Per-reel flow from the sliced file (`REEL_FLOW`), and slot menu actions
+    for the screen (`CFS_SLOT_MENU`, `CFS_SLOT_ACTION`).
+  - Flow and PA at print start: `FLOW_CAL_AUTO ENABLE=1` / `PA_CAL_AUTO
+    ENABLE=1` are saved switches that run the test at every print start
+    (the flow test first). Without them, `_PA_AUTO on_print_start` still
+    measures only when a print loads a different slot.
+    `PA_HOLD_MEASURED` keeps a measured PA over the one in the file.
+  - `PRINT_CAL MESH=0` skips the bed mesh (prints on the Z tap alone).
+  - The rear spool flushes 90 mm at the chute at print start, so the last
+    filament is out before the prime line (`_SPOOL_PRINT_START
+    flush_length`, 0 = the old short prime).
+  - The chamber light always comes on for a print, even when it was
+    switched off by hand: the camera and the print watcher need it.
+  - Optional KAMP purge line beside the objects instead of Creality's
+    front-edge line: `[gcode_macro START_PRINT] variable_purge_style:
+    'kamp'` (from KAMP by Kyleisah, GPLv3). Default stays the stock line.
+  - The PA step test's force direction is read from every steady move, not
+    just the last two, which read backwards on one K2 run.
+- **External host: the toolhead board comes back after a power cut.** With
+  Klipper on a separate PC the K2's own computer stays up on USB power when
+  the printer is switched off at the mains, so nothing started the toolhead
+  board again and Klipper sat at "nozzle_mcu: Unable to connect".
+  `host/k2/nozzlewatch.py` (started by `start.sh`) starts it and
+  firmware-restarts Klipper, and only acts on that error.
+- **Four optional modules**, each loaded only when its section is in
+  printer-overrides.cfg (examples in `printer-overrides.cfg.example`):
+  `[hark_afc]` (the CFS in Fluidd's AFC panel), `[hark_gcwatch]` (short
+  Python garbage collections during prints, for "Stepper too far in past"
+  on a slow host), `[hark_flow_governor]` (lowers the max flow when the
+  extruder motor current shows the feed struggling), `[hark_shaper_check]`
+  (`SHAPER_CHECK`: does the input shaper still fit?).
+- K2 Plus config regenerated: it had fallen behind the K2 config (PA sweep,
+  print calibration switches). The generator now keeps the K2 Plus's two
+  hand edits (no PID integral band, no chamber warm-up wait).
+
+- **Screen shows the time left again, plus layer and print time.** With
+  Klipper on an external host the print files live on the host, so the
+  screen never found the file and its "time left / done about" was blank.
+  It now reads the slicer's time markers through Moonraker (once per print,
+  in the background); a file without them gets an estimate from the time
+  so far once the print is 3% in. Paused prints say how long is left when
+  resumed. A new row under the progress bar shows the layer, how long it
+  has been printing and the filament used.
+- **Home no longer brings the bed up into a finished print.** With Z already
+  homed, `G28` (the screen's Home, Mainsail) raised the bed to 5 mm under
+  the nozzle at the bed centre to tap again, into any part left on the bed.
+  Outside a print it now keeps Z and homes X and Y; `G28 Z FORCE=1` measures
+  Z again with the bed clear, and every print still measures it. Z homing is
+  refused while a print is paused, and so is `NOZZLE_CLEAR`. K2 and K2 Plus
+  configs (K2 Plus not yet tried on a printer). The screen asks before Home
+  only when Z really is measured.
+- **Rear spool runout: the new spool is actually loaded.** The old tail was
+  left in the extruder gears, so filament pushed in by hand stopped against
+  it and the insert grip turned the tail; RESUME then saw filament at the
+  sensor and printed with nothing feeding (27 Nov: a 20 h print lost). Now
+  the runout pushes the tail out at the chute while the nozzle is hot (like
+  stock's E30), the insert grip turns 10 mm, and the first RESUME after a
+  hand reload loads and purges, then waits for you to check plastic came out;
+  the next RESUME wipes and carries on. If the filament slips back out
+  during the load, it stays paused.
+- **RESUME goes back over the part, not through it.** PAUSE notes where the
+  print was; RESUME rises to 2 mm above that height, moves over, then drops
+  in, instead of one straight X/Y/Z line from wherever the head was.
+- **Power-loss recovery:** a second `PLR_RESUME` (the screen's offer and the
+  console) is refused while one runs; the object list and the object being
+  printed come back, so objects can still be excluded after a resume; the
+  material's PID profile, flow cap and filament profile are restored; the
+  heat waits are within 3 C instead of M109's settle, which a nozzle resting
+  on the part may never reach.
+- **Exclude objects from the touchscreen.** While printing, Controls has an
+  Objects button: a bed map with every object, the one printing now and the
+  ones excluded; tap one and confirm to skip it for the rest of the print.
+- `_HEAT_FAST` no longer hangs when a filament profile maps the temperature;
+  the first-layer temperature stops after layer 1 even when it equals the
+  file's body temperature.
+- harkcam says "Camera not detected: check its USB plug" and waits quietly
+  instead of restarting ffmpeg every few seconds when the camera is gone.
+  The screen asks Moonraker for timelapse settings hourly, not every 30 s,
+  when the add-on isn't installed.
+
+- **Pressure advance sweep from the Creality Hi (`PA_SWEEP_CAL`).** Creality's
+  own strain-gauge test, as the Hi port runs it: over the chute, 31 rounds
+  of one PA each, a slow stroke, a fast stroke back and a slow stroke home,
+  extruding in the air while the head moves (Klipper only applies PA to
+  moves with X/Y in them). The K2 reads the force just after each fast
+  stroke (`PA_SWEEP_COMPUTE METHOD=tail`): pressure left in the nozzle
+  while the PA is too low, pulled under once it is too high; the PA is where
+  that crosses zero across the rounds. The Hi's own reading (where the
+  force peaks in the stroke) does not work on the K2, whose nozzle pressure
+  settles within 0.1 s. Read on the host; no Creality program needed. The Hi moves its bed, the K2 moves its head, so
+  the K2 runs a scaled copy that fits between the bucket lever and the wiper
+  pad (14 mm with `purge_x: 110`): stroke, speed and accel all scaled alike,
+  so the extruder runs exactly the Hi's flow against time. The gauge is
+  logged with `HIGH_HOLD=1` so a flow step up does not freeze it.
+  `PA_SWEEP_CAL TEMP=250 MATERIAL=PETG` (or `CENTRE=0.05`, `SAVE=1` to keep it
+  in the slot). `_PA_AUTO variable_method: 'blend'` runs the Hi's automatic
+  blend (step test plus sweep); the default stays `'step'` until the sweep
+  is checked against printed chevrons on a K2.
+- **Loads, unloads, nozzle cleaning and print start no longer pause at
+  temperature.** `M109` waits for the hotend PID to settle within 1 C after
+  its ~5 C overshoot, which held the nozzle at temperature for 25-36 s before
+  anything moved (an ASA load reached 270 C, then waited 36 s). These macros
+  now use `_HEAT_FAST`, which carries on once the nozzle is within 3 C
+  (`variable_margin`). `M109` stays for the Z tap temperature and the PA and
+  flow calibrations, where a settled nozzle matters.
+- **Rear spool filament is gripped as soon as it is pushed in.** When the
+  toolhead switch sees filament with nothing running, the extruder turns 6 mm
+  (cold is fine: it stops well short of the melt zone), so you can let go
+  before `LOAD_FILAMENT`. `UNLOAD_FILAMENT` now switches the sensor back on
+  when it finishes so the next spool is seen. Set `variable_length: 0` on
+  `_FILAMENT_INSERTED` to turn it off.
+- **Less hotend overshoot on heat-up.** New `pid_integral_band` option on a
+  PID heater: the integral only builds within that many degrees of the
+  target while the temperature is still closing on it, so it no longer winds
+  up on the way in. On the K2 hotend (`pid_integral_band: 5`) a 135 to 270 C
+  heat peaked at 272 C instead of 277 C and held within 1 C a couple of
+  seconds sooner; `_HEAT_FAST` releases about 6 s later as it creeps up the
+  last few degrees. If the heater stalls short of the target it integrates
+  as stock, so a cold boot still gets there. Unset, nothing changes (the bed
+  and the K2 Plus hotend leave it off). `PID_PROFILE` profiles keep the
+  heater's band.
+- **The loaded filament's own settings now win over the slicer's.** The
+  slot's filament record (`CFS_SLOTS`, the touchscreen filament page,
+  `CFS_SLOT_SET SLOT= BED= NOZZLE= NOZZLE_FIRST= FAN_MAX=`) sets the bed and
+  nozzle temperatures and caps the part fan, whatever the file was sliced
+  with. `START_PRINT` reports both values ("bed 105C (file 90)"). During the
+  print the file's `M140`/`M190` and `M104`/`M109` get the record's values
+  and its part fan stops at `fan_max`; heater-off, standby and Z-tap
+  temperatures pass through. After a mid-print tool change the nozzle is
+  left to the file, since each filament's heat is then the slicer's. A 0 in
+  the record keeps the file's value. The brim, walls and infill are in the
+  sliced shape and still come from the slicer.
+  `_FILAMENT_PROFILE variable_enabled: 0` prints every file exactly as sliced.
+- **Chamber warm-up for warping materials (K2).** For ASA, ABS and PC
+  (`_FILAMENT_PROFILE variable_chamber_soak`, exact type match), `START_PRINT`
+  waits before the Z tap, with the bed hot and every fan off, until the
+  chamber reaches its target (ASA 44 C, ABS and PC 50 C) or `soak_max` (15 min)
+  runs out, and reports what it reached. A 105 C bed took a K2 chamber from
+  39 to 43.8 C in 15 min, and an ASA test bar printed flat with it. The K2 has no chamber heater, so keep the lid shut. Off on the
+  K2 Plus, which heats its chamber itself.
+- **Power-loss recovery no longer pauses the printer while it saves.** The
+  journal used to be written and synced to disk inside Klipper's main loop
+  every 10 seconds. When the host's disk was busy with something else (a
+  package update, TRIM) one save took over a second, and on the Ender 5 Plus
+  port that stopped a 13 hour print with "Timer too close". The save now runs
+  on its own thread; only building the text stays in the main loop. A save
+  that takes over half a second is logged, and the last one still reaches the
+  disk on a restart.
+- **Creality Cloud is switched off** (#32, thanks @typekborispav). The
+  installer now also takes `app-server` (Creality Cloud's MQTT client) out of
+  the boot list, and stops `log_main` (Creality's log uploader) at install
+  and at every start. Before, both kept running and talking to Creality's
+  servers. `--update` applies it to existing installs; `uninstall.sh` puts
+  the original start list back. docs/INSTALL.md "Creality Cloud".
+- **A CFS load that points at a loose tube is not retried** (#31). After
+  `BUFFER_NOT_FULL` (0x0d) or `OVERTRAVEL` (0x0b) the load used to run up to
+  twice more, pushing filament into a tube that may already be out of its
+  fitting. It now stops at once, and the 0x0d message says to check the tube
+  from the CFS into the back of the buffer. Other load errors still retry.
+Fixes and options from the GitHub backlog (15 Dec 2026). Tested offline
+only so far (unit tests, macros rendered from both configs).
+
+- **G28 right after a restart waits for the motors** (#7). Klipper reports
+  ready about 10 s before the X/Y/E motors finish waking up; G28 now waits
+  for that (new `MOTOR_WAIT_READY`) instead of failing. It still fails at
+  once if the wake-up already finished without them.
+- **K2 Plus docs: G28 Z outside a print undoes `Z_TILT_ADJUST`** (#7), with
+  how to re-zero Z without losing the levelling.
+- **The print-start mesh reaches its first point at Z5** (#14), then lowers
+  to 1 mm. The long fast move in from the scrub strip was made at Z1 with a
+  hot nozzle. New `[bed_mesh] first_move_z`; moves between points unchanged.
+- **The first-layer Z comp line shows the values you set** (#15), e.g.
+  `First-layer Z comp -0.060 for ABS (hot_z_comp -0.050, ABS -0.010)`. The
+  full working goes to klippy.log (new `HARK_LOG`).
+- **A G28 outside a print counts as a warm start** (#16), so the next print
+  skips the bed park after a cancel or restart followed by G28.
+- **Light auto-off counts from the last real activity** (#17): a heater with
+  a target, homing, probing or moves keep the light on.
+- **Optional hold after a completed print** (#19): `[gcode_macro END_PRINT]
+  variable_hold_time: 900` keeps the bed (and the K2 Plus chamber heater if
+  it was on) warm for 15 minutes so a reprint skips the heat-up. Off by
+  default; not after a cancel. At the end the heaters go off, unless a new
+  print has started or the bed was set to another temperature meanwhile
+  (idea from @mylife4aiurr's macros).
+- **CFS load: the box is told to stop feeding straight away** (#31, thanks
+  @typekborispav for the log). When filament reached the nozzle sensor, the
+  load waited out its slow 5 mm extruder move (5 s) before sending the stop,
+  and the box could keep pushing meanwhile. That is the likely cause of the
+  PTFE tube being forced out of the buffer, followed by BUFFER_NOT_FULL. The
+  stop now goes out as soon as the move is queued, as in stock. Loads
+  and changes filament normally on the maintainer's K2; not yet confirmed as
+  the cure for #31.
+
 K2 Plus safety fixes from user reports (thanks @mylife4aiurr, who also
 tested them on a K2 Plus: start-up, bottom reference, Z taps and a 56 minute
 ABS print). The refused false tap (#27) has only been tested offline.

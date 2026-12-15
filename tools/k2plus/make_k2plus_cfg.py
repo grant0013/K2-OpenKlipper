@@ -252,6 +252,29 @@ probe_count: 7, 7
 mesh_max: 345, 345
 probe_count: 9, 9
 """),
+    ("PID integral band: untested on the K2 Plus hotend, so off",
+     """# Integral builds only within 5 C of the target (heaters.py), so a
+# heat-up does not wind it up on the way in: 135->270 C peaked at
+# 272 C instead of 277 C. Remove the line for stock behaviour.
+pid_integral_band: 5
+""", """# Integral builds only within this many C of the target (heaters.py),
+# which cut a K2 hotend's overshoot from ~6 C to ~2 C. Untested on
+# the K2 Plus hotend, so off here.
+#pid_integral_band: 5
+"""),
+    ("no chamber warm-up wait: the K2 Plus heats its chamber itself",
+     """# ASA 44: on a K2 a 105C bed took the chamber from 39 to 43.8C in 15 min
+# and flattened (11-18 test bar, printed flat), so 50 was never reached
+variable_chamber_soak: {'ASA': 44, 'ABS': 50, 'PC': 50}
+""", """# The K2 Plus heats its chamber itself (M191): off here unless you want it
+variable_chamber_soak: {}
+"""),
+    ("KAMP purge kept on the 350 bed (the mesh limits)",
+     """variable_bed_max_x: 255
+variable_bed_max_y: 255
+""", """variable_bed_max_x: 345
+variable_bed_max_y: 345
+"""),
     # --- chute, brush, cutter (stock K2 Plus box.cfg) -------------------
     ("CFS purge path: safe_pos 225,345; extrude_pos 133,378; gate at the\n"
      "chute's left swing limit (135) like the K2 (127)",
@@ -371,8 +394,8 @@ pres_ded_tkms: 164
     G1 X225 F6000
 """),
     ("strip probe point: stock prth_clr_probe_pos 150,355",
-     "        G1 X85 Y265.5 F6000\n        M400\n        PROBE\n        G1 Z5 F600\n        M109 S{hot}\n",
-     "        G1 X150 Y355 F6000\n        M400\n        PROBE\n        G1 Z5 F600\n        M109 S{hot}\n"),
+     "        G1 X85 Y265.5 F6000\n        M400\n        PROBE\n        G1 Z5 F600\n        _HEAT_FAST S={hot}\n",
+     "        G1 X150 Y355 F6000\n        M400\n        PROBE\n        G1 Z5 F600\n        _HEAT_FAST S={hot}\n"),
     ("strip probe point (clean check)",
      "        G90\n        G1 X85 Y265.5 F6000\n",
      "        G90\n        G1 X150 Y355 F6000\n"),
@@ -396,7 +419,7 @@ pres_ded_tkms: 164
     M106 S127
     SET_FAN_SPEED FAN=auxiliary_fan SPEED=1
     G1 Z5 F300
-    M109 S{[hot, 170]|min}
+    _HEAT_FAST S={[hot, 170]|min}
     G1 X180 Y265.5 F6000
     G1 Z{z + 1} F600
     G1 Z{z} F300
@@ -420,7 +443,7 @@ pres_ded_tkms: 164
     M106 S127
     SET_FAN_SPEED FAN=auxiliary_fan SPEED=1
     G1 Z5 F300
-    M109 S{[hot, 170]|min}
+    _HEAT_FAST S={[hot, 170]|min}
     G1 X205 Y355.5 F6000
     G1 Z{z + 1} F600
     G1 Z{z} F300

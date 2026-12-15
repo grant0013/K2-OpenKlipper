@@ -59,6 +59,10 @@ STATUS_BUSY = 0x03
 STATUS_ODOMETER_STALLED = 0x0c
 STATUS_STAGE7_NO_MOTION = 0x0e
 STATUS_UNLOAD_MOTOR_BLOCKED = 0x19
+# Unload failures where the path never cleared: after a cut, the sign of a
+# cut that didn't go through (UNLOAD_BUFFER_TIMEOUT, UNLOAD_HUB_PE_TIMEOUT,
+# UNLOAD_ODOMETER_TIMEOUT)
+STATUS_UNLOAD_PATH_STUCK = (0x13, 0x14, 0x1a)
 STATUS_SLOT_EVENT = 0x30
 STATUS_RUNOUT = 0x50
 STATUS_INFO = {
@@ -88,8 +92,9 @@ STATUS_INFO = {
            "The hub's measuring wheel stopped while feeding. Check for a "
            "jam or resistance in the path."),
     0x0d: ('EXTRUDE_ERR10', 'BUFFER_NOT_FULL',
-           "The buffer didn't report full within 3 s of feeding. Check the "
-           "PTFE into the buffer."),
+           "The buffer didn't report full within 3 s of feeding. Check that "
+           "the PTFE tube from the CFS is pushed fully into the back of the "
+           "buffer and clipped: a loose tube can come out while loading."),
     0x0e: ('EXTRUDE_ERR9', 'STAGE7_NO_MOTION',
            "The final load nudge moved under 1.5 mm."),
     0x13: ('RETRUDE_ERR1', 'UNLOAD_BUFFER_TIMEOUT',
@@ -455,6 +460,58 @@ class K2CFS:
             'unload_clear_length', 30., above=0., maxval=60.)
         self.unload_clear_speed = config.getfloat(
             'unload_clear_speed', 3., above=0., maxval=6.)
+        # A cut that doesn't go all the way through leaves the filament
+        # joined and the hub can't pull it back (8 and 10 Dec, DXC2 blade).
+        # Then: feed the slot back in, purge the damaged part out over the
+        # chute, cut again this much deeper and unload (0 tries = stop the
+        # print as before). The deeper cut never goes past cut_recovery_min_x
+        # (stock MOTOR_CHECK_CUT_POS window ends at -9.5).
+        # Cut and unload the loaded slot once a print completes (Grant,
+        # 10 Dec 2026: quicker next start, and with the hub empty the box
+        # pre-loads newly inserted spools again). Run by END_PRINT through
+        # the _CFS_END_UNLOAD delayed G-code, after the print is complete.
+        self.end_print_unload = config.getboolean('end_print_unload', False)
+        self.cut_recovery_tries = config.getint(
+            'cut_recovery_tries', 1, minval=0, maxval=2)
+        self.cut_recovery_depth = config.getfloat(
+            'cut_recovery_depth', 0.4, minval=0., maxval=1.)
+        self.cut_recovery_min_x = config.getfloat(
+            'cut_recovery_min_x', -9.5, minval=-10., maxval=-5.)
+        self.cut_recovery_purge_length = config.getfloat(
+            'cut_recovery_purge_length', 180., minval=140., maxval=360.)
+        self._last_unload_status = None
+        self._cut_failure_recoverable = False
+        # CFS motor speeds, 0-255 (0 = leave the box's own value). The box
+        # sets these at power-up (fw 1.5.3, 0x08003d62): feeder feed 255,
+        # hub feed 100, feeder rewind 255, hub rewind 80. On an unload the
+        # spool's feeder motor rewinds flat out against the slower hub, and
+        # the two fight (filament hops off and jams, Grant 10 Dec). They are
+        # RAM settings, lost when the box powers off, so they are sent again
+        # before every load and unload. See _set_motor_speed for how.
+        # Grab on insert. The box only pre-loads a new spool when no filament
+        # is in its connections (fw 0x080064f6), and on the K2 the last
+        # filament stays loaded there, so inserts were dropped. CFS_GRAB
+        # feeds the slot until its own connection sensor (before the paths
+        # merge) sees it, then rewinds it clear of that sensor and parks.
+        self.grab_on_insert = config.getboolean('grab_on_insert', False)
+        self.grab_feed_speed = config.getint(
+            'grab_feed_speed', 0, minval=0, maxval=255)
+        self.grab_timeout = config.getfloat(
+            'grab_timeout', 20., above=0., maxval=60.)
+        self.grab_clear_timeout = config.getfloat(
+            'grab_clear_timeout', 10., above=0., maxval=30.)
+        self.grab_park_time = config.getfloat(
+            'grab_park_time', 1., minval=0., maxval=5.)
+        self.grab_poll = config.getfloat(
+            'grab_poll', 0.05, minval=0.02, maxval=0.5)
+        self.pending_grabs = set()
+        self.grab_busy = False
+        self.motor_speeds = {}
+        for key, motor, direction in (
+                ('feeder_feed_speed', 0, 0), ('hub_feed_speed', 1, 0),
+                ('feeder_rewind_speed', 0, 1), ('hub_rewind_speed', 1, 1)):
+            self.motor_speeds[(motor, direction)] = config.getint(
+                key, 0, minval=0, maxval=255)
         # Quick swings over the chute to free a filament sensor pin that a
         # weak spring leaves in (DXC2, 11-02) before pushing a loose piece
         # through (0 = off)
@@ -618,6 +675,15 @@ class K2CFS:
             'CFS_STATUS', self.cmd_CFS_STATUS,
             desc="Query CFS state (read-only)")
         self.gcode.register_command(
+            'CFS_GRAB', self.cmd_CFS_GRAB,
+            desc="Pull a newly inserted spool in to its slot's connection"
+                 " sensor, then back clear of it (box idle only)")
+        self.gcode.register_command(
+            'CFS_MOTOR_SPEED', self.cmd_CFS_MOTOR_SPEED,
+            desc="Set a CFS motor speed: MOTOR=FEEDER|HUB DIR=FEED|REWIND"
+                 " SPEED=0-255 (0 = box default after its next power-up);"
+                 " no SPEED lists the settings")
+        self.gcode.register_command(
             'CFS_QUERY', self.cmd_CFS_QUERY,
             desc="Fire one named read-only CFS query")
         self.gcode.register_command(
@@ -650,6 +716,10 @@ class K2CFS:
         self.gcode.register_command(
             'CFS_UNLOAD', self.cmd_CFS_UNLOAD,
             desc="Blocked unsafe standalone CFS rewind")
+        self.gcode.register_command(
+            'CFS_END_UNLOAD', self.cmd_CFS_END_UNLOAD,
+            desc="After a completed print: cut and unload the loaded CFS"
+                 " slot. Never raises: a failure only warns")
         self.gcode.register_command(
             'CFS_CUT_UNLOAD', self.cmd_CFS_CUT_UNLOAD,
             desc="Cut and release filament before CFS rewind")
@@ -878,6 +948,7 @@ class K2CFS:
                         " again.")
                     return eventtime + interval
         self._check_running_out()
+        self._start_pending_grab()
         try:
             self._check_clog(eventtime)
         except Exception:
@@ -1014,6 +1085,7 @@ class K2CFS:
     def get_status(self, eventtime):
         out = dict(self.status)
         out['cutter_switch_state'] = self.cutter_switch_state
+        out['end_print_unload'] = self.end_print_unload
         return out
 
     def _handle_cutter_switch(self, eventtime, state):
@@ -1104,6 +1176,10 @@ class K2CFS:
                                  for s, e in sorted(events.items()))
                 self.status['last_slot_event'] = text
                 logging.info("k2_cfs: slot event: %s", text)
+                if self.grab_on_insert:
+                    self.pending_grabs.update(
+                        name for name, event in events.items()
+                        if event == 'inserted')
         else:
             logging.info("k2_cfs: slot events did not drain after %d reads",
                          self.STATE_EVENT_DRAIN)
@@ -1268,6 +1344,179 @@ class K2CFS:
             raise gcmd.error("Unknown query %s. Known: %s"
                              % (name, ", ".join(self.QUERIES)))
         gcmd.respond_info("%s: %s" % (name, self._run_query(name)))
+
+    def _start_pending_grab(self):
+        # From the poll timer: one grab at a time, only with the box free
+        # (no print, no print start, no feed armed). A grab waits here until
+        # then, so a spool put in mid-print is grabbed once the print ends.
+        if not self.pending_grabs or self.grab_busy:
+            return
+        stats = self.printer.lookup_object('print_stats', None)
+        state = stats.get_status(
+            self.printer.get_reactor().monotonic()).get('state') \
+            if stats else ''
+        if (state in ('printing', 'paused') or self.print_start_transaction
+                or self.status.get('feed_enabled')):
+            return
+        slot = sorted(self.pending_grabs)[0]
+        self.pending_grabs.discard(slot)
+        self.grab_busy = True
+
+        def run(eventtime):
+            try:
+                self.gcode.run_script("CFS_GRAB SLOT=%s" % slot)
+            except Exception as exc:
+                logging.info("k2_cfs: grab of slot %s on insert: %s",
+                             slot, exc)
+            finally:
+                self.grab_busy = False
+        self.printer.get_reactor().register_callback(run)
+
+    def _wait_hub_bit(self, mask, present, timeout):
+        reactor = self.printer.get_reactor()
+        deadline = reactor.monotonic() + timeout
+        while True:
+            if bool(self._hub_mask() & mask) == present:
+                return True
+            if reactor.monotonic() >= deadline:
+                return False
+            reactor.pause(reactor.monotonic() + self.grab_poll)
+
+    def cmd_CFS_GRAB(self, gcmd):
+        # CFS fw 1.5.3 checks CTRL_MATERIAL_MOTOR_ACTION (ff 06)'s slot
+        # against the system tick (mov r0, r7 at 0x0800f470) instead of the
+        # mask byte, so the box answers PARAMS almost every time (10 Dec).
+        # Box errors must come back as G-code errors: an uncaught
+        # CFSStatusError here shut Klipper down.
+        try:
+            self._cfs_grab(gcmd)
+        except CFSStatusError as exc:
+            raise gcmd.error("CFS_GRAB: %s" % exc)
+
+    def _cfs_grab(self, gcmd):
+        self._require_cfs(gcmd)
+        self._require_actuation(gcmd)
+        self._require_idle(gcmd)
+        slot = gcmd.get('SLOT').upper()
+        if slot not in self.SLOT_MASKS:
+            raise gcmd.error("SLOT must be one of A, B, C, D")
+        mask = self.SLOT_MASKS[slot]
+        filament = self._run_query('FILAMENT_SENSOR')
+        loaded = filament.get('slots_loaded')
+        if not loaded or not loaded[ord(slot) - ord('A')]:
+            raise gcmd.error("CFS slot %s has no filament at its inlet"
+                             % slot)
+        if self._hub_mask() & mask:
+            raise gcmd.error(
+                "CFS slot %s is already at its connection sensor (loaded,"
+                " or parked there): not moving it" % slot)
+        reactor = self.printer.get_reactor()
+        speed = self.grab_feed_speed
+        stock_feed = self.motor_speeds.get((0, 0)) or \
+            self.BOX_SPEED_DEFAULTS[(0, 0)]
+        try:
+            if speed:
+                self._set_motor_speed(0, 0, speed)
+            self._apply_motor_speeds_rewind()
+            start = reactor.monotonic()
+            self._run_actuation('FEEDER %s FORWARD' % slot,
+                                [0xff, 0x06, mask, 0x01])
+            reached = self._wait_hub_bit(mask, True, self.grab_timeout)
+            self._run_actuation('FEEDER %s STOP' % slot,
+                                [0xff, 0x06, mask, 0x00])
+            fed = reactor.monotonic() - start
+            if not reached:
+                raise gcmd.error(
+                    "CFS slot %s: filament didn't reach its connection"
+                    " sensor in %.0fs (stopped). Check it is in the"
+                    " rollers" % (slot, self.grab_timeout))
+            start = reactor.monotonic()
+            self._run_actuation('FEEDER %s REVERSE' % slot,
+                                [0xff, 0x06, mask, 0x02])
+            cleared = self._wait_hub_bit(mask, False,
+                                         self.grab_clear_timeout)
+            if cleared and self.grab_park_time:
+                reactor.pause(reactor.monotonic() + self.grab_park_time)
+            self._run_actuation('FEEDER %s STOP' % slot,
+                                [0xff, 0x06, mask, 0x00])
+            back = reactor.monotonic() - start
+            if not cleared:
+                raise gcmd.error(
+                    "CFS slot %s: pulled back for %.0fs but its connection"
+                    " sensor still sees filament (stopped)"
+                    % (slot, self.grab_clear_timeout))
+        finally:
+            try:
+                self._run_actuation('FEEDER %s STOP' % slot,
+                                    [0xff, 0x06, mask, 0x00])
+            except Exception:
+                logging.exception("k2_cfs: feeder stop after grab")
+            if speed:
+                try:
+                    self._set_motor_speed(0, 0, stock_feed)
+                except Exception:
+                    logging.exception("k2_cfs: feeder speed after grab")
+        self.status['last_grab'] = "%s %.1fs in, %.1fs back" % (
+            slot, fed, back)
+        gcmd.respond_info(
+            "CFS slot %s grabbed: fed to its sensor in %.1fs, pulled back"
+            " clear and parked (%.1fs)" % (slot, fed, back))
+
+    MOTOR_NAMES = {0: 'feeder', 1: 'hub'}
+    DIR_NAMES = {0: 'feed', 1: 'rewind'}
+    BOX_SPEED_DEFAULTS = {(0, 0): 255, (1, 0): 100, (0, 1): 255, (1, 1): 80}
+
+    def _set_motor_speed(self, motor, direction, speed):
+        # SET_MOTOR_SPEED (09) in CFS fw 1.5.3 checks for 2 payload bytes
+        # (motor, direction) but takes the speed from a 3rd byte that such a
+        # frame never writes: it reads what the previous frame to the box left
+        # in its receive buffer. So send the 3-byte frame first (the box
+        # rejects it as PARAMS_ERR, but has already stored the bytes), then
+        # the 2-byte one straight after, which stores that speed. Nothing
+        # with 3+ payload bytes may reach the box in between: both go out
+        # here back to back, with no reactor pause.
+        self.bus.xfer(self.addr, [0xff, 0x09, motor, direction, speed])
+        self._run_actuation(
+            'SET_MOTOR_SPEED %s %s %d' % (self.MOTOR_NAMES[motor],
+                                          self.DIR_NAMES[direction], speed),
+            [0xff, 0x09, motor, direction])
+
+    def _apply_motor_speeds_rewind(self):
+        speed = self.motor_speeds.get((0, 1))
+        if speed:
+            self._set_motor_speed(0, 1, speed)
+
+    def _apply_motor_speeds(self):
+        for (motor, direction), speed in sorted(self.motor_speeds.items()):
+            if speed:
+                self._set_motor_speed(motor, direction, speed)
+
+    def cmd_CFS_MOTOR_SPEED(self, gcmd):
+        self._require_cfs(gcmd)
+        if gcmd.get('SPEED', None) is None:
+            gcmd.respond_info("CFS motor speeds (box default in brackets):\n"
+                + "\n".join(
+                    "%s %s: %s (%d)" % (
+                        self.MOTOR_NAMES[m], self.DIR_NAMES[d],
+                        self.motor_speeds[(m, d)] or "box default",
+                        self.BOX_SPEED_DEFAULTS[(m, d)])
+                    for (m, d) in sorted(self.motor_speeds)))
+            return
+        self._require_actuation(gcmd)
+        motor = {'FEEDER': 0, 'HUB': 1}.get(gcmd.get('MOTOR').upper())
+        direction = {'FEED': 0, 'REWIND': 1}.get(gcmd.get('DIR').upper())
+        if motor is None or direction is None:
+            raise gcmd.error("MOTOR must be FEEDER or HUB, DIR FEED or REWIND")
+        speed = gcmd.get_int('SPEED', minval=0, maxval=255)
+        if speed:
+            self._set_motor_speed(motor, direction, speed)
+        self.motor_speeds[(motor, direction)] = speed
+        gcmd.respond_info(
+            "CFS %s %s speed %s (until Klipper restarts; set %s_%s_speed in"
+            " [k2_cfs] to keep it)"
+            % (self.MOTOR_NAMES[motor], self.DIR_NAMES[direction],
+               speed or "back to the box default at its next power-up",
+               self.MOTOR_NAMES[motor], self.DIR_NAMES[direction]))
 
     def _require_actuation(self, gcmd):
         if not self.allow_actuation:
@@ -1921,6 +2170,7 @@ class K2CFS:
             return
         gcmd.respond_info(
             "CFS hub holds filament (mask 0x%02x); rewinding it" % present)
+        self._apply_motor_speeds()
         self._run_actuation(
             'SET_BOX_MODE IDLE', [0xff, 0x04, 0x00, self.MODE_IDLE])
         self._finish_unload(present)
@@ -2041,7 +2291,9 @@ class K2CFS:
 
         saved = False
         finish_sent = False
+        self._last_unload_status = None
         try:
+            self._apply_motor_speeds()
             # The current K2 wrapper idles every slot, then issues four
             # RETRUDE stage-0 frames around 3x fast + 1x slow 10mm pulls.
             self._run_actuation(
@@ -2088,6 +2340,8 @@ class K2CFS:
                 self._finish_unload(mask)
             finish_sent = True
         except Exception as exc:
+            # kept for CFS_CUT_UNLOAD's re-cut recovery
+            self._last_unload_status = getattr(exc, 'status', None)
             if not finish_sent:
                 self._finish_unload(mask, report_error=False)
             raise gcmd.error("CFS unload failed: %s" % exc)
@@ -2261,7 +2515,7 @@ class K2CFS:
             self.status.get('stall_retry_motions', 0) + 1
         return True
 
-    def cmd_CFS_CUT_UNLOAD(self, gcmd):
+    def _cut_unload_once(self, gcmd, cut_x):
         self._require_cfs(gcmd)
         self._require_actuation(gcmd)
         self._require_idle(gcmd)
@@ -2342,7 +2596,7 @@ class K2CFS:
                 "G1 X%.3f Y%.3f F%.3f\n"
                 "M400"
                 % (self.cutter_ram_accel,
-                   self.cutter_cut_x, self.cutter_y,
+                   cut_x, self.cutter_y,
                    self.cutter_ram_speed * 60.,
                    self.cutter_release_x, self.cutter_y,
                    self.cutter_release_speed * 60.))
@@ -2362,7 +2616,7 @@ class K2CFS:
                 # With the DXC2 the sensor has never changed during a cut
                 # (10-25), so this is a log line, not a warning
                 logging.info("k2_cfs: knife sensor did not change during "
-                             "the cut at X%.2f", self.cutter_cut_x)
+                             "the cut at X%.2f", cut_x)
             if self.cutter_switch_state is not True:
                 raise RuntimeError(
                     "cutter did not return after ram/release")
@@ -2398,6 +2652,8 @@ class K2CFS:
             self._cmd_CFS_UNLOAD_AFTER_CUT(gcmd)
         except Exception as exc:
             if cut_completed:
+                self._cut_failure_recoverable = (
+                    self._last_unload_status in STATUS_UNLOAD_PATH_STUCK)
                 # The cut relieves the nozzle and it oozes; the success
                 # paths purge and wipe, so wipe here too before the error
                 # stops things, or it hardens on the tip as it cools
@@ -2422,6 +2678,109 @@ class K2CFS:
         self.status['last_cut_unloaded_slot'] = slot
         gcmd.respond_info(
             "CFS slot %s cut and unload complete" % slot)
+
+    def cmd_CFS_END_UNLOAD(self, gcmd):
+        # From the _CFS_END_UNLOAD delayed G-code that END_PRINT schedules.
+        # A failure here must not touch the finished print or shut Klipper
+        # down: report it and leave the slot loaded (the next print start
+        # unloads it as before).
+        if not self.end_print_unload and not gcmd.get_int('FORCE', 0):
+            return
+        slot = self.status.get('active_slot')
+        if not self.fitted or slot not in self.SLOT_MASKS:
+            gcmd.respond_info("CFS end-of-print unload: no CFS slot loaded,"
+                              " nothing to do")
+            return
+        start = self.printer.get_reactor().monotonic()
+        try:
+            self.cmd_CFS_CUT_UNLOAD(self.gcode.create_gcode_command(
+                'CFS_CUT_UNLOAD', 'CFS_CUT_UNLOAD',
+                {'SLOT': slot, 'CONFIRM': '1'}))
+        except Exception as exc:
+            logging.exception("k2_cfs: end-of-print unload of slot %s", slot)
+            self.status['last_end_unload'] = "%s failed: %s" % (slot, exc)
+            gcmd.respond_info(
+                "CFS end-of-print unload of slot %s didn't finish (%s). The"
+                " filament is left loaded; the next print start will unload"
+                " it" % (slot, exc))
+            return
+        took = self.printer.get_reactor().monotonic() - start
+        self.status['last_end_unload'] = "%s in %.0fs" % (slot, took)
+        gcmd.respond_info("CFS end-of-print unload: slot %s cut and unloaded"
+                          " in %.0fs, the path is clear" % (slot, took))
+
+    def cmd_CFS_CUT_UNLOAD(self, gcmd):
+        # The cut, and if it didn't go all the way through (the hub can't
+        # pull the joined filament back: 8 and 10 Dec, DXC2 blade wearing),
+        # feed the slot back in, purge the damaged part out of the nozzle,
+        # then cut again cut_recovery_depth deeper and unload. Both callers
+        # (colour change, print start) and the console get this.
+        cut_x = self.cutter_cut_x
+        attempt = 0
+        while True:
+            self._cut_failure_recoverable = False
+            try:
+                self._cut_unload_once(gcmd, cut_x)
+                if attempt:
+                    self.status['cut_recoveries'] = \
+                        self.status.get('cut_recoveries', 0) + 1
+                    gcmd.respond_info(
+                        "CFS re-cut worked at X%.2f (set cut depth X%.2f)."
+                        " If this keeps happening, check the cutter blade"
+                        % (cut_x, self.cutter_cut_x))
+                return
+            except Exception as exc:
+                if (not self._cut_failure_recoverable
+                        or attempt >= self.cut_recovery_tries):
+                    raise
+                first_error = str(exc)
+            attempt += 1
+            slot = gcmd.get('SLOT').upper()
+            deeper = max(cut_x - self.cut_recovery_depth,
+                         self.cut_recovery_min_x)
+            logging.info("k2_cfs: cut recovery %d for slot %s after: %s",
+                         attempt, slot, first_error)
+            gcmd.respond_info(
+                "CFS slot %s: the cut didn't go all the way through, the hub"
+                " couldn't pull it back. Feeding it back in, purging, then"
+                " cutting again at X%.2f (was X%.2f)"
+                % (slot, deeper, cut_x))
+            try:
+                self._refeed_after_failed_cut(gcmd, slot)
+            except Exception as exc:
+                raise gcmd.error(
+                    "%s. Re-feed for a second cut failed too: %s"
+                    % (first_error, exc))
+            cut_x = deeper
+
+    def _refeed_after_failed_cut(self, gcmd, slot):
+        # After a failed unload the box is busy/idle with this slot's
+        # filament stuck between hub and head, the head at the chute (the
+        # failure path wiped there) and the nozzle hot. Get it back to the
+        # state a cut starts from: loaded, purged, armed, at the cut start.
+        mask = self.SLOT_MASKS[slot]
+        self._best_effort_stop(mask)
+        reactor = self.printer.get_reactor()
+        reactor.pause(reactor.monotonic() + 2.)
+        self._raise_to_gate()
+        self._ensure_purge_position(self.gcode.create_gcode_command(
+            "CFS_PURGE_POSITION", "", {"CONFIRM": "1"}))
+        params = {"SLOT": slot, "CONFIRM": "1"}
+        if self._nozzle_has_filament() is True:
+            # Still through the extruder: only the feed needs arming again
+            self._start_feed(self.gcode.create_gcode_command(
+                "CFS_FEED_START", "", params), slot,
+                require_confirm=False, require_selected=True)
+        else:
+            load = dict(params, REFEED="1")
+            self.cmd_CFS_LOAD(self.gcode.create_gcode_command(
+                "CFS_LOAD", "", load))
+        # Push the damaged section right through the nozzle so the second
+        # cut is on whole filament
+        self.cmd_CFS_PURGE(self.gcode.create_gcode_command(
+            "CFS_PURGE", "", dict(params, LENGTH="%.1f"
+                                  % self.cut_recovery_purge_length)))
+        self._move_to_cut_start()
 
     def _load_stage(self, name, mask, stage, value=0,
                     report_error=True):
@@ -2476,7 +2835,13 @@ class K2CFS:
             # rejected by CFS firmware 1.5.0 as EXTRUDE_ERR8 (state 0x0c).
             # Stock: pre-loading off and nothing in the shared hub first.
             self._set_preloading(False)
-            self._clear_hub(gcmd)
+            self._apply_motor_speeds()
+            # REFEED=1 (re-cut recovery): this slot's own filament is still
+            # in the hub because it would not rewind; feed it straight back
+            # in rather than try to rewind it again
+            if not (gcmd.get_int('REFEED', 0, minval=0, maxval=1)
+                    and self._hub_mask() in (0, mask)):
+                self._clear_hub(gcmd)
             self._run_actuation(
                 'SET_BOX_MODE IDLE',
                 [0xff, 0x04, 0x00, self.MODE_IDLE])
@@ -2556,10 +2921,14 @@ class K2CFS:
                         poll=self.load_arrival_poll_interval):
                     break
 
+            # Queue the engage move and send stage 6 (stop feeding) at once,
+            # as stock does: no M400 here. Waiting out the 5 s move first
+            # left the box pushing filament against an extruder taking 1 mm/s,
+            # which can force the PTFE tube out of the buffer (#31). The M400
+            # after E+9 below waits for both moves.
             self.gcode.run_script_from_command(
                 "M83\n"
-                "G1 E%.3f F%.3f\n"
-                "M400"
+                "G1 E%.3f F%.3f"
                 % (self.load_engage_length,
                    self.load_engage_speed * 60.))
             self._load_stage('EXTRUDE STAGE 6', mask, 6)
@@ -2590,6 +2959,7 @@ class K2CFS:
                 'TIGHTEN_UP ENABLE',
                 [0xff, 0x0f, self.TENSION_ENABLE])
         except Exception as exc:
+            self.last_load_status = getattr(exc, 'status', None)
             self._best_effort_stop(mask)
             if self._nozzle_has_filament() is not True:
                 # Don't leave a part-loaded slot in the hub.
@@ -2838,21 +3208,30 @@ class K2CFS:
         except (TypeError, ValueError):
             return 30
 
+    # Box statuses that point at the tube path, not a one-off slip: another
+    # load would push filament into a tube that may already be out of its
+    # fitting (issue #31: the CFS-to-buffer tube kept coming out of the
+    # buffer). Stop and let the user look instead of retrying.
+    NO_RETRY_LOAD_STATUSES = (0x0b, 0x0d)
+
     def _load_with_retries(self, gcmd):
         # CFS_LOAD, tried again after a failure: a failed load leaves the
         # box idle and the hub rewound, so a fresh load can follow. Only a
         # load that fails every time is passed on (a print change then
-        # pauses). Counted per slot.
+        # pauses). Counted per slot. Path faults are not retried.
         slot = gcmd.get('SLOT').upper()
         reactor = self.printer.get_reactor()
         attempts = 1 + self.load_retries
         for attempt in range(1, attempts + 1):
+            self.last_load_status = None
             try:
                 self.cmd_CFS_LOAD(gcmd)
             except Exception as exc:
                 self._count(slot, 'load_failures', ok=False)
                 if (attempt == attempts
-                        or self._nozzle_has_filament() is True):
+                        or self._nozzle_has_filament() is True
+                        or self.last_load_status
+                        in self.NO_RETRY_LOAD_STATUSES):
                     raise
                 gcmd.respond_info(
                     "CFS slot %s did not load (%s); trying again (%d/%d)"
@@ -3500,9 +3879,36 @@ class K2CFS:
                     self._finish_unload(stray, report_error=False)
                     active_mask = self._measuring().get(
                         'active_mask', 0)
+            if nozzle_loaded and active_mask == 0 and hub == 0:
+                # Filament at the nozzle that no slot owns: the tail of a
+                # slot that ran out with no slot to refill from (9 Dec: slot
+                # A's tail sat at the sensor through the runout pause and the
+                # cancel, and blocked the next print). Stock pushes the tail
+                # out at the chute on runout; do it here when the slot that
+                # was feeding is empty, then load as if the nozzle were clear.
+                feed = self.status.get('feed_slot')
+                feed_empty = (feed not in self.SLOT_MASKS
+                              or not slots_loaded[ord(feed) - ord('A')])
+                if feed_empty and self.runout_push_length > 0:
+                    gcmd.respond_info(
+                        "Filament at the nozzle with no CFS slot behind it"
+                        " (a run-out tail): pushing it out at the chute")
+                    self._ensure_purge_position(gcmd)
+                    self.gcode.run_script_from_command(
+                        "M83\nG1 E%.1f F300\nM400" % self.runout_push_length)
+                    if self._wait_nozzle_filament(False, 2.):
+                        gcmd.respond_info("Run-out tail cleared")
+                        nozzle_loaded = False
             if nozzle_loaded:
                 active_slot = mask_to_slot.get(active_mask)
                 if active_slot is None:
+                    if active_mask == 0:
+                        raise gcmd.error(
+                            "Filament at the nozzle but no CFS slot is"
+                            " selected (hub 0x%02x): rear-spool filament or a"
+                            " tail that would not push out. Run UNLOAD_FILAMENT"
+                            " SLOT=E or pull it out by hand, then retry"
+                            % (hub or 0))
                     raise gcmd.error(
                         "Nozzle has filament but CFS active mask is 0x%02x"
                         " (hub 0x%02x; more than one slot selected). Pull"
