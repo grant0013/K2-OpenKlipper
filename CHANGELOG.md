@@ -1,7 +1,17 @@
 # Changelog
 
-## Unreleased
+## v0.4.26-alpha.1 (DATE)
 
+RELEASE-NOTES-v0.4.26-alpha.1.md has the short version.
+
+- **Four upstream Klipper fixes in the motion code** (an out-of-bounds memory
+  write in the step queue, the homing timeout comparison, pressure advance
+  records that were never freed, and reading back old moves). The library
+  the K2 itself runs, `c_helper.so`, is rebuilt with them: it had been
+  unchanged since July. 45,000 lines of a Benchy gave the same 11 million
+  motor steps with the old and new library on a K2's own processor.
+  `tools/release/build_chelper.sh` rebuilds it, and a test fails when the C
+  sources change without it.
 - **Fixes that ran on the maintainer's K2 but were never committed.** Since
   November the maintainer's own K2 has run a hand-merged build. Everything it
   had that the repo didn't is now here:
@@ -176,8 +186,10 @@
   twice more, pushing filament into a tube that may already be out of its
   fitting. It now stops at once, and the 0x0d message says to check the tube
   from the CFS into the back of the buffer. Other load errors still retry.
-Fixes and options from the GitHub backlog (15 Dec 2026). Tested offline
-only so far (unit tests, macros rendered from both configs).
+
+Fixes and options from the GitHub backlog. The G28 wait, the mesh approach,
+the Z comp line and the light auto-off were checked on a K2; the rest only
+offline (unit tests, macros rendered from both configs).
 
 - **G28 right after a restart waits for the motors** (#7). Klipper reports
   ready about 10 s before the X/Y/E motors finish waking up; G28 now waits
