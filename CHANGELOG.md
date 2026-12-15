@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Creality Cloud is switched off** (#32, thanks @typekborispav). The
+  installer now also takes `app-server` (Creality Cloud's MQTT client) out of
+  the boot list, and stops `log_main` (Creality's log uploader) at install
+  and at every start. Before, both kept running and talking to Creality's
+  servers. `--update` applies it to existing installs; `uninstall.sh` puts
+  the original start list back. docs/INSTALL.md "Creality Cloud".
+
 ## v0.4.25-alpha.1 (2026-11-09)
 
 Fixes from a code review of v0.4.24-alpha.1. RELEASE-NOTES-v0.4.25-alpha.1.md

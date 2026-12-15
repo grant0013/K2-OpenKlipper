@@ -326,7 +326,7 @@ restores your settings.
 | `/mnt/UDISK/k2-mainline-20260729-v62` | The open stack (Klipper, K2 modules, configs, scripts) |
 | `/mnt/UDISK/printer_data_mainline` | Its settings and logs (shares the stock G-code folder) |
 | `/mnt/UDISK/mainsail-mainline`, `harkscreen`, `harkcam` | Web interface, touchscreen app, camera stream |
-| `/etc/init.d/app` | Edited in place: master-server, Monitor and upgrade-server are removed from its start list (they would fight Klipper for the printer, and allow an OTA). Nothing else in Creality's file changes |
+| `/etc/init.d/app` | Edited in place: master-server, Monitor, upgrade-server and app-server are removed from its start list (the first two would fight Klipper for the printer, upgrade-server would allow an OTA, and app-server is the Creality Cloud client, see below). Nothing else in Creality's file changes |
 | `/etc/rc.local` | One line: start the open stack 30 s after boot while `/mnt/UDISK/.system/boot-mainline` exists |
 | `/etc/nginx/nginx.conf` | Adds Mainsail on port 4409; Creality's Fluidd page on 4408 now talks to the open stack too. No access logs (they live in RAM) |
 | Moonraker | A second instance on port 7126; the stock one on 7125 is switched off |
@@ -401,3 +401,14 @@ Without a CFS:
 With `cfs_fitted: True` and a CFS that does not answer (cable, power), the
 console says so at startup, and print starts and CFS loads stop before
 heating anything, with the same hint.
+
+## Creality Cloud
+
+K2 OpenKlipper switches Creality Cloud off. Creality's `app-server` (the
+cloud client: an MQTT link to Creality's servers) is taken out of the boot
+list, and `log_main` (Creality's log uploader, which also sends to a
+hard-coded address, so DNS blocking alone does not stop it) is stopped at
+install and at every start. Without `master-server` the Creality Cloud app
+could not run the printer anyway. Use Mainsail, Fluidd or OrcaSlicer on your
+network instead. `uninstall.sh` puts Creality's original start list back,
+cloud included. Older installs: run `install.sh --update` (issue #32).

@@ -16,6 +16,11 @@ if [ "$STATE" = "printing" ] || { [ "$STATE" = "paused" ] && [ "$PRINTER_STATE" 
     exit 1
 fi
 
+# Creality Cloud client and log uploader (issue #32). install.sh takes
+# app-server out of the boot list; this also stops one that was started
+# since (log_main is launched by several Creality programs via report.sh).
+killall app-server log_main 2>/dev/null || true
+
 echo "stopping stock klipper..."
 /etc/init.d/klipper stop >/dev/null 2>&1 || true
 sleep 2
