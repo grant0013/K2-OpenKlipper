@@ -52,6 +52,11 @@ Thanks to everyone who sent logs and test results, above all @mylife4aiurr and
 - **RESUME goes over the part, not through it.**
 - **A rear spool runout loads the new spool properly** before carrying on.
 - **Excluding a big object no longer stops the print** with "Timer too close".
+- **Input shaper, PID and Z offset results can be saved.** `SAVE_CONFIG` and
+  the touchscreen's Save used to refuse them. A saved value replaces the
+  default; the same line in `printer-overrides.cfg` is commented out, with a
+  backup. An old saved value in `printer.cfg` that was ignored until now will
+  start to apply.
 - **Light auto-off no longer switches off** while something is heating or
   moving (#17).
 - **Power-loss recovery** saves without pausing the printer, and restores more
