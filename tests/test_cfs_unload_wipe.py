@@ -74,6 +74,10 @@ def make_cfs(fail_at):
     cfs.manage_runout_sensor = True
     cfs.cutter_switch_state = True
     cfs.cutter_events = None
+    cfs.motor_speeds = {}
+    cfs._last_unload_status = None
+    cfs._cut_failure_recoverable = False
+    cfs.cut_recovery_tries = 1
     for name in ('purge_return_x', 'purge_safe_y', 'purge_entry_x',
                  'purge_y', 'purge_gate_x', 'purge_x', 'cutter_x',
                  'cutter_y', 'cutter_cut_x', 'cutter_release_x'):

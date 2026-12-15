@@ -76,6 +76,7 @@ def make_cfs(arrive_at, stage5_replies=()):
     cfs.load_bus_timeout = 15.
     cfs.stall_retry_motion = False
     cfs.last_resp = None
+    cfs.motor_speeds = {}
     replies = list(stage5_replies)
     sent = []
     cfs.sent = sent

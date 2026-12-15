@@ -2,6 +2,50 @@
 
 ## Unreleased
 
+- **Fixes that ran on the maintainer's K2 but were never committed.** Since
+  November the maintainer's own K2 has run a hand-merged build. Everything it
+  had that the repo didn't is now here:
+  - Excluding a big object no longer stops the print with "Timer too close":
+    skipping thousands of lines could take the host longer than the motion
+    buffer, and the next move was timed in the past.
+  - A stall flag left from an earlier homing no longer makes every `G28`
+    fail with "still triggered after retract" until a power cycle. Homing
+    leaves stall mode even when it fails (`RUN_SAFE`), a stuck flag is
+    cleared, and the motor controller is rebooted if clearing is not enough.
+  - CFS: `CFS_GRAB` (feed a newly inserted spool to its own sensor and park
+    it; `grab_on_insert`, off by default), `CFS_MOTOR_SPEED` (feeder and hub
+    speeds, so a fast feeder rewind doesn't fight the hub), a refeed after a
+    failed cut, and an optional unload into the chute when a print completes
+    (`[k2_cfs] end_print_unload: True`; the nozzle stays hot for it).
+  - Per-reel flow from the sliced file (`REEL_FLOW`), and slot menu actions
+    for the screen (`CFS_SLOT_MENU`, `CFS_SLOT_ACTION`).
+  - Flow and PA at print start: `FLOW_CAL_AUTO ENABLE=1` / `PA_CAL_AUTO
+    ENABLE=1` are saved switches that run the test at every print start
+    (the flow test first). Without them, `_PA_AUTO on_print_start` still
+    measures only when a print loads a different slot.
+    `PA_HOLD_MEASURED` keeps a measured PA over the one in the file.
+  - `PRINT_CAL MESH=0` skips the bed mesh (prints on the Z tap alone).
+  - The rear spool flushes 90 mm at the chute at print start, so the last
+    filament is out before the prime line (`_SPOOL_PRINT_START
+    flush_length`, 0 = the old short prime).
+  - The chamber light always comes on for a print, even when it was
+    switched off by hand: the camera and the print watcher need it.
+  - Optional KAMP purge line beside the objects instead of Creality's
+    front-edge line: `[gcode_macro START_PRINT] variable_purge_style:
+    'kamp'` (from KAMP by Kyleisah, GPLv3). Default stays the stock line.
+  - The PA step test's force direction is read from every steady move, not
+    just the last two, which read backwards on one K2 run.
+- **Four optional modules**, each loaded only when its section is in
+  printer-overrides.cfg (examples in `printer-overrides.cfg.example`):
+  `[hark_afc]` (the CFS in Fluidd's AFC panel), `[hark_gcwatch]` (short
+  Python garbage collections during prints, for "Stepper too far in past"
+  on a slow host), `[hark_flow_governor]` (lowers the max flow when the
+  extruder motor current shows the feed struggling), `[hark_shaper_check]`
+  (`SHAPER_CHECK`: does the input shaper still fit?).
+- K2 Plus config regenerated: it had fallen behind the K2 config (PA sweep,
+  print calibration switches). The generator now keeps the K2 Plus's two
+  hand edits (no PID integral band, no chamber warm-up wait).
+
 - **Screen shows the time left again, plus layer and print time.** With
   Klipper on an external host the print files live on the host, so the
   screen never found the file and its "time left / done about" was blank.

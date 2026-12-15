@@ -54,6 +54,50 @@
 #   [gcode_macro START_PRINT]
 #   variable_warm_start: False
 
+# Optional modules. Each one only loads when its section is here; none is
+# on by default.
+#
+# Fluidd's AFC panel shows the CFS slots and can load, unload and edit them
+# (the Hark edition of Mainsail has its own CFS panel and does not need it):
+#
+#   [hark_afc]
+#
+# Keep Python's garbage collection short during prints: logs any collection
+# over log_ms, and with freeze_interval > 0 freezes old objects that often
+# while printing. HARK_GC_STATUS reports. For "Stepper too far in past"
+# with no other cause on a slow host:
+#
+#   [hark_gcwatch]
+#   log_ms: 20
+#   freeze_interval: 30
+#
+# Flow governor: reads the extruder motor current during a print and lowers
+# the print's max flow when the feed struggles (a dragging tube, a dryer
+# far away). mode: off | watch (only says what it would do) | act.
+# FLOW_GOVERNOR MODE= switches it and is remembered:
+#
+#   [hark_flow_governor]
+#   mode: watch
+#
+# Shaper health check: SHAPER_CHECK shakes X and Y for about two minutes
+# and says whether the input shaper still fits; SHAPER_CHECK BASELINE=1
+# stores the baseline right after a shaper calibration:
+#
+#   [hark_shaper_check]
+#   home_gcode:
+#       G28
+#
+# KAMP-style purge line beside the objects instead of Creality's front-edge
+# prime line (files with labelled objects only):
+#
+#   [gcode_macro START_PRINT]
+#   variable_purge_style: 'kamp'
+#
+# Unload into the chute when a print ends (CFS only):
+#
+#   [k2_cfs]
+#   end_print_unload: True
+
 # Extruder, set by the installer (stock Creality extruder or Phaetus DXC2):
 # cut depth and the pull-back after each cut. See docs/INSTALL.md.
 [k2_cfs]
