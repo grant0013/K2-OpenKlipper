@@ -355,6 +355,8 @@ class Service:
         self.status_times = {}
         self.status_epoch = 0
         self.printer_generation = 0
+        # Saved light/idle choices still to be checked against this Klipper run.
+        self.restore_preferences_at = 0.0
         self.settings_refresh_needed = True
         self.last_status_at = 0.0
         self.last_poll_warning = 0.0
@@ -1856,6 +1858,7 @@ class Service:
             # HTTP polling or retain the old instance's partial CFS schema.
             if method == "notify_klippy_ready":
                 self.printer_generation += 1
+                self.restore_preferences_at = 0.0
             self.stream_connected = False
             self.connected = False
             self.changed()
@@ -1995,6 +1998,76 @@ class Service:
                 if ws:
                     ws.close()
 
+    def restore_preferences(self, now):
+        """Put the saved light and idle times back after a Klipper restart.
+
+        Klipper forgets both on every restart. A saved choice is sent only
+        while the printer still has its configured value; any other value was
+        set since the restart and is left alone. Runs once per Klipper start,
+        and waits while the printer is busy.
+        """
+        if self.restore_preferences_at is None or now < self.restore_preferences_at:
+            return
+        if not any(key in self.prefs for key in ("light_off", "idle")):
+            self.restore_preferences_at = None
+            return
+        with self.lock:
+            status, settings = self.status, self.settings
+            waiting = (
+                status.get("webhooks", {}).get("state") != "ready"
+                or not settings
+                or self.settings_refresh_needed
+                or model.active(status)
+                or self.operation
+            )
+            generation = self.printer_generation
+        if waiting:
+            return
+        self.restore_preferences_at = now + 5
+        try:
+            live = self.mr.status_snapshot(
+                objects={"idle_timeout": None, "gcode_macro _LIGHT_IDLE": None}
+            )["status"]
+            # A macro (homing, a filament change) would hold the command up.
+            if live.get("idle_timeout", {}).get("state") == "Printing":
+                return
+            commands = []
+            for key, name, field, option, command in (
+                (
+                    "light_off",
+                    "gcode_macro _LIGHT_IDLE",
+                    "off_after",
+                    "variable_off_after",
+                    "SET_GCODE_VARIABLE MACRO=_LIGHT_IDLE VARIABLE=off_after"
+                    " VALUE=%d\n_LIGHT_IDLE",
+                ),
+                (
+                    "idle",
+                    "idle_timeout",
+                    "idle_timeout",
+                    "timeout",
+                    "SET_IDLE_TIMEOUT TIMEOUT=%d",
+                ),
+            ):
+                current = live.get(name, {}).get(field)
+                configured = settings.get(name, {}).get(option)
+                if key not in self.prefs or current is None or configured is None:
+                    continue
+                saved = int(self.prefs[key])
+                if key == "idle":
+                    saved = saved or 86400
+                if float(current) == float(configured) != saved:
+                    commands.append(command % saved)
+            if commands:
+                self.gcode("\n".join(commands))
+        except Exception as error:
+            print("screen preferences not restored: %s" % error, flush=True)
+            self.restore_preferences_at = now + 30
+            return
+        with self.lock:
+            if generation == self.printer_generation:
+                self.restore_preferences_at = None
+
     def current_preferences(self):
         prefs = dict(self.prefs)
         # Resolve HarkScreen's auto mode for display; retain the saved preference.
@@ -2006,8 +2079,8 @@ class Service:
                 "sleep_after", self.config.get("screen", "sleep_after", fallback="600")
             )
         )
-        # Printer state is authoritative. Saved screen preferences never replay
-        # printer commands when this service starts or reconnects.
+        # Printer state is authoritative. A saved choice is only sent again when
+        # Klipper is back at its configured value (restore_preferences).
         prefs["light_off"] = int(
             self.status.get("gcode_macro _LIGHT_IDLE", {}).get(
                 "off_after",
@@ -2559,6 +2632,7 @@ class Service:
                             if "timelapse" in self.platform:
                                 self.platform.pop("timelapse")
                                 self.notify_state()
+                self.restore_preferences(now)
                 self.refresh_catalogue()
                 self.update_screen_idle()
                 self.preload_files()

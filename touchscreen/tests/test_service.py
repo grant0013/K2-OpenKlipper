@@ -503,7 +503,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(snap["settings"]["extruder"]["max_temp"], 350)
         self.assertTrue(self.s.settings_refresh_needed)
 
-    def test_screen_restart_never_replays_printer_preferences(self):
+    def test_preferences_are_not_replayed_without_a_configured_value(self):
         for state in ("standby", "printing", "paused"):
             with self.subTest(state=state):
                 self.state["print_stats"]["state"] = state
@@ -519,6 +519,63 @@ class ServiceTests(unittest.TestCase):
                         self.s.poll()
                 self.s.preference.assert_not_called()
                 self.mr.run_gcode.assert_not_called()
+
+    def restore(self, light=0, idle=1800.0, macro_state="Idle", prefs=None, now=100):
+        self.s.prefs.clear()
+        self.s.prefs.update({"light_off": 1800, "idle": 3600} if prefs is None else prefs)
+        self.s.settings.update(
+            {
+                "idle_timeout": {"timeout": 1800.0},
+                "gcode_macro _LIGHT_IDLE": {"variable_off_after": "0"},
+            }
+        )
+        self.s.settings_refresh_needed = False
+        self.mr.run_gcode.reset_mock()
+        self.mr.status_snapshot = mock.Mock(
+            return_value={
+                "status": {
+                    "idle_timeout": {"idle_timeout": idle, "state": macro_state},
+                    "gcode_macro _LIGHT_IDLE": {"off_after": light},
+                }
+            }
+        )
+        self.s.restore_preferences(now)
+        return "\n".join(c.args[0] for c in self.mr.run_gcode.call_args_list)
+
+    def test_light_and_idle_choices_return_after_a_klipper_restart(self):
+        sent = self.restore()
+        self.assertIn("VARIABLE=off_after VALUE=1800\n_LIGHT_IDLE", sent)
+        self.assertIn("SET_IDLE_TIMEOUT TIMEOUT=3600", sent)
+        # once per Klipper start, then again after the next one
+        self.assertEqual(self.restore(now=200), "")
+        with self.assertRaises(EOFError):
+            self.s.stream_message({"method": "notify_klippy_ready"})
+        self.assertIn("SET_IDLE_TIMEOUT", self.restore(now=300))
+
+    def test_values_set_elsewhere_are_not_overridden(self):
+        self.assertEqual(self.restore(light=600, idle=900.0), "")
+
+    def test_only_the_lost_choice_is_sent(self):
+        self.assertEqual(
+            self.restore(idle=900.0).split("\n")[-1], "_LIGHT_IDLE")
+
+    def test_nothing_saved_sends_nothing(self):
+        self.assertEqual(self.restore(prefs={"accent": "#3d8bfd"}), "")
+
+    def test_restoring_waits_for_a_busy_printer(self):
+        for state in ("printing", "paused"):
+            self.s.status["print_stats"] = {"state": state}
+            self.assertEqual(self.restore(), "")
+        self.s.status["print_stats"] = {"state": "standby"}
+        self.assertEqual(self.restore(macro_state="Printing"), "")
+        self.assertIn("SET_IDLE_TIMEOUT", self.restore(now=106))
+
+    def test_a_failed_restore_is_retried(self):
+        self.mr.run_gcode.side_effect = OSError("busy")
+        self.restore()
+        self.mr.run_gcode.side_effect = None
+        self.assertEqual(self.restore(now=110), "")
+        self.assertIn("SET_IDLE_TIMEOUT", self.restore(now=131))
 
     def test_live_printer_preferences_override_saved_screen_values(self):
         self.s.prefs.update(idle=900, light_off=300, cfs_auto_refill=True)

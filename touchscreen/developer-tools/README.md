@@ -530,8 +530,11 @@ wake the socket loop immediately. A failed peripheral refresh does not invalidat
 a healthy printer stream. Same-host reconnects retain cached settings while
 refreshing them; a remote clock reset still invalidates the old configuration.
 The backend validates current settings again before printer actions. Connecting
-the screen never replays saved idle, light or CFS settings; it reads their live
-printer values. Only explicit user changes send preference commands.
+the screen reads the live idle, light and CFS values. Klipper forgets the light
+and idle times on a restart, so the saved choices are sent once per Klipper start,
+only while the printer is idle and still has its configured value; a value changed
+elsewhere is left alone. CFS settings are never replayed. Otherwise only explicit
+user changes send preference commands.
 
 Display telemetry follows `action_policy.display_telemetry`: Move requests
 coordinates only when its ready/idle control policy allows movement; Tune
