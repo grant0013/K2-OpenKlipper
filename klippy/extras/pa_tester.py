@@ -3,8 +3,9 @@
 # Copyright (C) 2026  Dmitry Butyugin <dmbutyugin@google.com>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-# K2 OpenKlipper: adds the max_fit_mse, segment_jitter and
-# max_start_gap options for the K2's burst-sampled nozzle gauge.
+# K2 OpenKlipper: adds the max_fit_mse, segment_jitter, max_start_gap,
+# fit_all_steps and max_fit_error options for the K2's burst-sampled nozzle
+# gauge.
 
 import bisect, collections, importlib, logging, math, multiprocessing, traceback
 import chelper, mathutil, queuelogger
@@ -17,7 +18,10 @@ FitResult = collections.namedtuple(
     'FitResult', ('tau', 'status', 'mse', 'n_evals', 'n_fits', 'solutions'))
 
 WindowData = collections.namedtuple(
-    'WindowData', ('velocity', 'times', 'data', 'accel', 'idx'))
+    'WindowData', ('velocity', 'times', 'data', 'accel', 'idx', 'start'))
+
+JointFit = collections.namedtuple(
+    'JointFit', ('tau', 'error', 'B', 'noise', 'n_steps', 'status'))
 
 PATestVelocityResult = collections.namedtuple(
     'PATestVelocityResult', ('velocity', 'overshoot', 'ratios', 'n_overshoot'))
@@ -311,8 +315,19 @@ def _match_samples_to_moves(moves, all_samples, move_extra_window=0.,
                 velocity=move.start_v + move.accel * move.move_t,
                 times=[s[0] for s in window],
                 data=[s[1] for s in window],
-                accel=window_accel, idx=idx))
+                accel=window_accel, idx=idx, start=start_time))
     return results
+
+def drop_wild_samples(np, samples):
+    # K2 OpenKlipper: the K2 gauge sometimes starts a burst with a few copies
+    # of a junk value, millions of counts away from the real force. Leave out
+    # what is further outside the middle 80% of the run than that is wide.
+    if len(samples) < 100:
+        return samples
+    lo, hi = np.percentile([s[1] for s in samples], (10., 90.))
+    span = hi - lo
+    return [s for s in samples if lo - span <= s[1] <= hi + span]
+
 
 def _smooth_windows(np, windows, filt):
     smoothed = []
@@ -322,7 +337,7 @@ def _smooth_windows(np, windows, filt):
         s_data = filt.smooth(times, forces)
         smoothed.append(WindowData(
             velocity=window.velocity, times=times, data=s_data,
-            accel=window.accel, idx=window.idx))
+            accel=window.accel, idx=window.idx, start=window.start))
     return smoothed
 
 
@@ -383,6 +398,8 @@ class StepResponseTest:
     PHASE2_TAU_MULT = 4.       # phase 2 fit window in units of phase 1 tau
     MAX_FIT_MSE_PHASE1 = 0.001 # max normalized MSE to mark a fit as 'ok'
     max_start_gap = 0.         # K2 OpenKlipper: see _match_samples_to_moves
+    fit_all_steps = False      # K2 OpenKlipper: see _fit_steps_together
+    max_fit_error = 0.25       # K2 OpenKlipper: with fit_all_steps
     MAX_DRIFT_RATIO = 0.5      # max drift term value vs exponential decay
     WEIGHT_ALPHA = 10.         # relative weight of early vs. late samples
     WEIGHT_POWER = 2.          # exponent in the weighting function
@@ -651,6 +668,149 @@ class StepResponseTest:
                 p2_overall_tau, n_evals, n_fits)
         return phase2_fits, report_lines
 
+    # K2 OpenKlipper: fit every step of one speed together. The K2 gauge
+    # reads in bursts and covers a third of the time, so most single steps
+    # miss the start of their decay and cannot be fitted on their own. Steps
+    # at the same speed share the decay (tau and size); each keeps its own
+    # level and drift. Steps start at different points of the burst cycle
+    # (segment_jitter), so together they cover the whole decay.
+    JOINT_SKIP = 0.002         # seconds left out after the flow change
+    JOINT_MIN_SAMPLES = 8      # fewer in a step: leave the step out
+    JOINT_MIN_STEPS = 4        # fewer steps at a speed: no result
+    JOINT_TAU_RANGE = (0.004, 0.5)
+    JOINT_CLIP = 5.            # drop samples this many sigmas off the fit
+
+    def _joint_sums(self, steps, taus):
+        # Per step and tau: sums over the step's samples of x*x, x*y and y*y,
+        # x = exp(-t/tau) and y = force, with the step's own level and drift
+        # taken out of both. Also the sample count.
+        np = self.numpy
+        res = np.empty((4, len(steps), len(taus)))
+        for i, (dt, data) in enumerate(steps):
+            exp_terms = np.exp(-np.outer(1. / taus, dt))
+            Q = np.linalg.qr(np.column_stack((np.ones_like(dt), dt)))[0]
+            x = exp_terms - np.matmul(np.matmul(exp_terms, Q), Q.T)
+            y = data - np.matmul(Q, np.matmul(Q.T, data))
+            res[0, i] = np.sum(x * x, axis=1)
+            res[1, i] = np.matmul(x, y)
+            res[2, i] = np.sum(y * y)
+            res[3, i] = len(dt)
+        return res
+
+    def _joint_solve(self, sums, taus):
+        # Best tau for the steps in 'sums' -> (tau, B, mean squared error)
+        np = self.numpy
+        xx, xy, yy, n = np.sum(sums, axis=1)
+        cost = yy - xy * xy / np.maximum(xx, 1e-30)
+        i = int(np.argmin(cost))
+        tau = taus[i]
+        if 0 < i < len(taus) - 1:
+            # Parabola through the three lowest points, in log(tau)
+            a, b, c = cost[i-1:i+2]
+            den = a - 2. * b + c
+            if den > 0.:
+                ratio = taus[i+1] / taus[i]
+                tau = tau * ratio ** (0.5 * (a - c) / den)
+        return tau, xy[i] / xx[i], cost[i] / n[i]
+
+    def _fit_steps_together(self, windows, force_sign):
+        np = self.numpy
+        steps = []
+        accel = 0.
+        for window in windows:
+            dt = np.array(window.times, dtype=np.float64) - window.start
+            data = np.array(window.data, dtype=np.float64)
+            keep = dt >= self.JOINT_SKIP
+            if np.sum(keep) >= self.JOINT_MIN_SAMPLES:
+                steps.append((dt[keep], data[keep]))
+                accel = window.accel
+        if len(steps) < self.JOINT_MIN_STEPS:
+            return JointFit(None, None, None, None, len(steps), 'too_few_steps')
+        taus = np.geomspace(self.JOINT_TAU_RANGE[0], self.JOINT_TAU_RANGE[1],
+                            160)
+        tau, B, mse = self._joint_solve(self._joint_sums(steps, taus), taus)
+        # Once more without the samples that are far off the first fit
+        resids = []
+        for dt, data in steps:
+            X = np.column_stack((np.ones_like(dt), dt))
+            y = data - B * np.exp(-dt / tau)
+            resids.append(y - np.matmul(X, np.linalg.lstsq(
+                X, y, rcond=None)[0]))
+        limit = self.JOINT_CLIP * 1.4826 * np.median(
+            np.abs(np.concatenate(resids)))
+        steps = [(dt[np.abs(e) <= limit], data[np.abs(e) <= limit])
+                 for (dt, data), e in zip(steps, resids)]
+        steps = [s for s in steps if len(s[0]) >= self.JOINT_MIN_SAMPLES]
+        if len(steps) < self.JOINT_MIN_STEPS:
+            return JointFit(None, None, None, None, len(steps), 'too_few_steps')
+        sums = self._joint_sums(steps, taus)
+        tau, B, mse = self._joint_solve(sums, taus)
+        # How far the result moves when a step is left out (jackknife)
+        n = len(steps)
+        left_out = np.array([self._joint_solve(np.delete(sums, i, axis=1),
+                                               taus)[0] for i in range(n)])
+        error = math.sqrt((n - 1.) / n * np.sum(
+            (left_out - np.mean(left_out)) ** 2))
+        status = 'ok'
+        if force_sign * accel * B > 0:
+            status = 'wrong_b_sign'
+        elif not taus[1] < tau < taus[-2]:
+            status = 'out_of_range'
+        elif error > self.max_fit_error * tau:
+            status = 'noisy'
+        return JointFit(float(tau), float(error), float(B),
+                        float(math.sqrt(max(mse, 0.)) / abs(B)), n, status)
+
+    def _run_joint(self, vel_groups, force_sign):
+        fits = [(vk, self._fit_steps_together(group, force_sign))
+                for vk, group in sorted(vel_groups.items())]
+        lines = ["--- Fit of all steps together ---"]
+        for vk, fit in fits:
+            if fit.tau is None:
+                lines.append("  v=%.2f steps=%d %s" % (vk, fit.n_steps,
+                                                       fit.status))
+                continue
+            lines.append("  v=%.2f steps=%d tau=%.4f +-%.4f B=%.5g noise=%.3f"
+                         " %s" % (vk, fit.n_steps, fit.tau, fit.error, fit.B,
+                                  fit.noise, fit.status))
+        return fits, lines
+
+    def _finish_joint(self, gcmd, vel_fits, filament_diameter, segment_time):
+        area = math.pi * (filament_diameter / 2.) ** 2
+        lines, bad = [], False
+        for vk, fit in vel_fits:
+            if fit.tau is None:
+                lines.append("  flow=%5.2f  only %d usable steps"
+                             % (vk * area, fit.n_steps))
+            else:
+                lines.append("  flow=%5.2f  pressure_advance=%.3f +-%.3f%s"
+                             % (vk * area, fit.tau, fit.error,
+                                "" if fit.status == 'ok'
+                                else "  (%s)" % fit.status.replace('_', ' ')))
+            bad = bad or fit.status != 'ok'
+        if bad:
+            raise self.printer.command_error(
+                "PA calibration failed: the force readings are too noisy for"
+                " a result\n%s\nMore steps help (REPS=30 with"
+                " PA_CAL_STATIC). If it keeps failing, check the nozzle, the"
+                " filament and the sensor." % ("\n".join(lines),))
+        overall = sum(f.tau for _, f in vel_fits) / len(vel_fits)
+        lines.insert(0, "PA calibration results:")
+        lines.append("  overall pressure_advance=%.3f" % overall)
+        if overall < PA_WARNING_LOW:
+            lines.append("WARNING: detected PA is very low (%.3f). This may "
+                         "indicate an issue with the sensor, hotend, or "
+                         "filament." % overall)
+        if overall > 0.5 * segment_time:
+            lines.append("WARNING: detected PA (%.3f) exceeds half of "
+                         "segment_time (%.1f). The exponential decay may not "
+                         "have settled; increase segment_time for a more "
+                         "reliable result." % (overall, segment_time))
+        gcmd.respond_info("\n".join(lines))
+        self.last_measured_pressure_advance = sorted(
+            f.tau for _, f in vel_fits)
+        return overall
+
     def _aggregate_taus(self, vel_fits):
         np = self.numpy
         vel_taus = {}
@@ -711,6 +871,8 @@ class StepResponseTest:
                     lambda: extruder_test.run_test(extruder_moves))
         finally:
             extruder.set_extrude_only_accel_limit(old_e_accel)
+        if self.fit_all_steps:
+            all_samples = drop_wild_samples(self.numpy, all_samples)
         # Detect force_sign from the the last two of the extruder_moves
         if not force_sign:
             force_sign = detect_force_sign(all_samples, all_moves)
@@ -724,10 +886,19 @@ class StepResponseTest:
         if not cv_moves:
             raise self.printer.command_error("No move data captured")
         windows = _match_samples_to_moves(
-                cv_moves, all_samples, max_start_gap=self.max_start_gap)
+                cv_moves, all_samples,
+                max_start_gap=0. if self.fit_all_steps else self.max_start_gap)
         if not windows:
             raise self.printer.command_error(
                 "No force samples matched to extruder moves")
+        if self.fit_all_steps:
+            vel_fits, report_lines = _background_process_exec(
+                self.printer, self._run_joint,
+                (_group_windows_by_velocity(windows), force_sign))
+            for line in report_lines:
+                logging.info(line)
+            return self._finish_joint(gcmd, vel_fits, filament_diameter,
+                                      segment_time)
         # Smooth force data of each window to reduce sensor noise
         smoothed_windows = _smooth_windows(self.numpy, windows, signal_filter)
         vel_groups = _group_windows_by_velocity(smoothed_windows)
@@ -1334,6 +1505,14 @@ class PATester:
         # (0 = keep every window, as upstream)
         self.methods['step_response'].max_start_gap = config.getfloat(
             'max_start_gap', 0., minval=0., maxval=0.1)
+        # Fit every step of one speed together instead of one by one, and
+        # refuse a result whose error is over max_fit_error (a fraction of
+        # it). max_fit_mse, max_start_gap and filter_window are not used then.
+        self.methods['step_response'].fit_all_steps = config.getboolean(
+            'fit_all_steps', False)
+        self.methods['step_response'].max_fit_error = config.getfloat(
+            'max_fit_error', StepResponseTest.max_fit_error, above=0.,
+            maxval=1.)
         self.default_method = config.getchoice(
             'method', list(self.methods.keys()), 'step_response')
         self.extruder_test = PACalibrationExtruderTest(config)

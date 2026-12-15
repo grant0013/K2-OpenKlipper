@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The pressure advance test uses every step** (#23). The nozzle gauge reads
+  in bursts, about a third of the time, and the test threw out each step
+  that missed the start of its decay. On a K2 Plus that was 9 of 10 fast
+  steps, so it passed or failed on the last one. `PA_CAL_STATIC` now fits all
+  steps of one speed together, removes the junk readings some bursts start
+  with, shows the error of each result (`0.064 +-0.012`) and refuses one whose
+  error is over a quarter of it (`[pa_tester] max_fit_error`). On the
+  maintainer's earlier K2 captures it agrees with the old fit within 3%
+  where that had enough steps. `fit_all_steps: False` goes back.
 - **A print no longer stops when plastic came off the nozzle.** Homing by hand
   with plastic stuck on the nozzle sets the bed height wrong. The next print
   wiped it off, then stopped with "No trigger on probe after full movement",
