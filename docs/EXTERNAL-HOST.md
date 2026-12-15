@@ -60,7 +60,10 @@ next to the printer. Use a data cable: two of our three were charge-only.*
 
 K2 side (as root over SSH):
 
-1. Copy `host/k2/relay.py` and `host/k2/start.sh` to `/mnt/UDISK/k2-hostlink/`.
+1. Copy `host/k2/relay.py`, `host/k2/nozzlewatch.py` and `host/k2/start.sh` to
+   `/mnt/UDISK/k2-hostlink/`. nozzlewatch.py starts the toolhead board again
+   after a mains power cycle (the K2's computer stays up on USB power, so
+   nothing else does); `python3 nozzlewatch.py --check` says what it sees.
 2. Add `host/k2/rc.local.snippet` to `/etc/rc.local`.
 3. `mv /mnt/UDISK/.system/boot-mainline /mnt/UDISK/.system/boot-mainline.off`,
    `touch /mnt/UDISK/.system/boot-hostlink`, and disable the K2's own Moonraker

@@ -35,6 +35,12 @@
     'kamp'` (from KAMP by Kyleisah, GPLv3). Default stays the stock line.
   - The PA step test's force direction is read from every steady move, not
     just the last two, which read backwards on one K2 run.
+- **External host: the toolhead board comes back after a power cut.** With
+  Klipper on a separate PC the K2's own computer stays up on USB power when
+  the printer is switched off at the mains, so nothing started the toolhead
+  board again and Klipper sat at "nozzle_mcu: Unable to connect".
+  `host/k2/nozzlewatch.py` (started by `start.sh`) starts it and
+  firmware-restarts Klipper, and only acts on that error.
 - **Four optional modules**, each loaded only when its section is in
   printer-overrides.cfg (examples in `printer-overrides.cfg.example`):
   `[hark_afc]` (the CFS in Fluidd's AFC panel), `[hark_gcwatch]` (short
