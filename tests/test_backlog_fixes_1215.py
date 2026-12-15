@@ -274,7 +274,7 @@ class MacroTest(unittest.TestCase):
             self.assertIn('MOTOR_WAIT_READY', out, cfg)
             self.assertLess(out.index('MOTOR_WAIT_READY'),
                             next(i for i, l in enumerate(out)
-                                 if l.startswith('G28')), cfg)
+                                 if l.startswith(('G28', 'RUN_SAFE'))), cfg)
 
     def test_g28_outside_a_print_marks_warm(self):
         warm = 'SET_GCODE_VARIABLE MACRO=START_PRINT VARIABLE=warm_ready VALUE=1'
