@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Saving a calibration works.** `SAVE_CONFIG` (and the touchscreen's Save)
+  refused every input shaper, PID and Z offset result with "conflicts with
+  included value", because this project keeps its settings in included files.
+  A saved value now replaces the one in `k2-openklipper.cfg` and survives
+  updates. If `printer-overrides.cfg` sets the same value, that line is
+  commented out (the file is backed up next to it first). A value you put in
+  `printer-overrides.cfg` later wins over the saved one.
 - **Fixes that ran on the maintainer's K2 but were never committed.** Since
   November the maintainer's own K2 has run a hand-merged build. Everything it
   had that the repo didn't is now here:

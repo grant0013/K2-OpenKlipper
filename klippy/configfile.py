@@ -3,7 +3,7 @@
 # Copyright (C) 2016-2024  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import sys, os, glob, re, time, logging, configparser, io
+import sys, os, glob, re, time, logging, configparser, io, shutil
 
 error = configparser.Error
 
@@ -139,6 +139,12 @@ class ConfigWrapper:
 ######################################################################
 
 class ConfigFileReader:
+    def __init__(self, skip=(), overlay=None):
+        # 'skip': include files (by name) to leave out. 'overlay': contents
+        # to use in place of what is on disk. 'included': the files read.
+        self.skip = skip
+        self.overlay = overlay or {}
+        self.included = []
     def read_config_file(self, filename):
         try:
             f = open(filename, 'r')
@@ -189,7 +195,14 @@ class ConfigFileReader:
             raise error("Include file '%s' does not exist" % (include_glob,))
         include_filenames.sort()
         for include_filename in include_filenames:
-            include_data = self.read_config_file(include_filename)
+            if os.path.basename(include_filename) in self.skip:
+                continue
+            include_path = os.path.realpath(include_filename)
+            include_data = self.overlay.get(include_path)
+            if include_data is None:
+                include_data = self.read_config_file(include_filename)
+            if include_path not in self.included:
+                self.included.append(include_path)
             self._parse_config(include_data, include_filename, fileconfig,
                                visited)
         return include_filenames
@@ -229,6 +242,12 @@ class ConfigFileReader:
 ######################################################################
 # Config auto save helper
 ######################################################################
+
+# The release's own config, replaced on every update. A value saved by
+# SAVE_CONFIG replaces the one set there. A value in any other config file
+# is the owner's: on a save it is commented out (that file is backed up
+# first), and if it is set again by hand later it wins over the saved one.
+MANAGED_CONFIGS = ("k2-openklipper.cfg",)
 
 AUTOSAVE_HEADER = """
 #*# <---------------------- SAVE_CONFIG ---------------------->
@@ -299,8 +318,10 @@ class ConfigAutoSave:
         regular_data, autosave_data = self._find_autosave_data(data)
         regular_fileconfig = cfgrdr.build_fileconfig_with_includes(
             regular_data, filename)
-        autosave_data = self._strip_duplicates(autosave_data,
-                                               regular_fileconfig)
+        own_fileconfig = ConfigFileReader(
+            skip=MANAGED_CONFIGS).build_fileconfig_with_includes(
+                regular_data, filename)
+        autosave_data = self._strip_duplicates(autosave_data, own_fileconfig)
         self.fileconfig = cfgrdr.build_fileconfig(autosave_data, filename)
         cfgrdr.append_fileconfig(regular_fileconfig,
                                  autosave_data, '*AUTOSAVE*')
@@ -342,6 +363,34 @@ class ConfigAutoSave:
                     msg = ("SAVE_CONFIG section '%s' option '%s' conflicts "
                            "with included value" % (section, option))
                     raise self.printer.command_error(msg)
+    def _comment_out_includes(self, data, cfgname):
+        # Find the owner's included files that set a value being saved.
+        # Returns {path: new contents}; nothing is written here.
+        cfgrdr = ConfigFileReader(skip=MANAGED_CONFIGS)
+        cfgrdr.build_fileconfig_with_includes(data, cfgname)
+        changed = {}
+        for path in cfgrdr.included:
+            old_data = cfgrdr.read_config_file(path)
+            new_data = self._strip_duplicates(old_data, self.fileconfig)
+            if new_data != old_data:
+                changed[path] = new_data
+        # Check that no conflict is left
+        cfgrdr = ConfigFileReader(skip=MANAGED_CONFIGS, overlay=changed)
+        self._disallow_include_conflicts(
+            cfgrdr.build_fileconfig_with_includes(data, cfgname))
+        return changed
+    def _write_includes(self, changed, datestr):
+        # Back up and replace the files from _comment_out_includes()
+        for path, data in changed.items():
+            base, ext = os.path.splitext(path)
+            shutil.copy2(path, base + datestr + ext)
+            temp_name = base + "_autosave" + ext
+            with open(temp_name, 'w') as f:
+                f.write(data)
+            shutil.copymode(path, temp_name)
+            os.replace(temp_name, path)
+            logging.info("SAVE_CONFIG commented out saved values in '%s'"
+                         " (backup in '%s')", path, base + datestr + ext)
     cmd_SAVE_CONFIG_help = "Overwrite config file and restart"
     def cmd_SAVE_CONFIG(self, gcmd):
         if not self.fileconfig.sections():
@@ -371,13 +420,12 @@ class ConfigAutoSave:
                 "Existing config autosave is corrupted."
                 " Can't complete SAVE_CONFIG")
         try:
-            regular_fileconfig = cfgrdr.build_fileconfig_with_includes(
+            include_changes = self._comment_out_includes(
                 new_regular_data, cfgname)
         except error as e:
             msg = "Unable to parse existing config on SAVE_CONFIG"
             logging.exception(msg)
             raise gcmd.error(msg)
-        self._disallow_include_conflicts(regular_fileconfig)
         # Determine filenames
         datestr = time.strftime("-%Y%m%d_%H%M%S")
         backup_name = cfgname + datestr
@@ -392,12 +440,19 @@ class ConfigAutoSave:
             f = open(temp_name, 'w')
             f.write(data)
             f.close()
+            self._write_includes(include_changes, datestr)
             os.rename(cfgname, backup_name)
             os.rename(temp_name, cfgname)
         except:
             msg = "Unable to write config file during SAVE_CONFIG"
             logging.exception(msg)
             raise gcmd.error(msg)
+        for path in include_changes:
+            gcmd.respond_info(
+                "%s: your old lines for the saved values are commented out"
+                " (backup: %s)" % (os.path.basename(path), "%s%s%s" % (
+                    os.path.splitext(os.path.basename(path))[0], datestr,
+                    os.path.splitext(path)[1])))
         # Request a restart
         gcode = self.printer.lookup_object('gcode')
         gcode.request_restart('restart')
