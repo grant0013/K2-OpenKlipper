@@ -42,7 +42,8 @@ DEFAULTS = {
 }
 
 OBJECTS = {
-    "print_stats": ["state", "filename", "message"],
+    "print_stats": ["state", "filename", "message", "print_duration",
+                    "filament_used", "info"],
     "virtual_sdcard": ["progress", "file_position", "is_active"],
     "display_status": ["progress", "message"],
     "extruder": ["temperature", "target"],
@@ -51,6 +52,8 @@ OBJECTS = {
     "fan": ["speed", "rpm"],
     "heater_fan hotend_fan": ["speed", "rpm"],
     "hark_fans": ["part", "hotend", "min_duty"],
+    "hark_flow_cal": ["auto", "pa_auto", "last"],
+    "gcode_macro _FLOW_AUTO": ["on_print_start"],
     "fan_generic auxiliary_fan": ["speed"],
     "fan_generic exhaust_fan": ["speed"],
     "gcode_macro _CHAMBER_FAN": ["manual"],
@@ -61,9 +64,10 @@ OBJECTS = {
     "k2_cfs": ["fitted", "online", "active_slot", "feed_slot", "running_out",
                "runout_next",
                "temperature", "humidity", "slot_stats", "change_pending"],
-    "hark_cfs_slots": ["slots", "tool_map_set", "tool_map_file",
+    "hark_cfs_slots": ["slots", "reel_flow", "tool_map_set", "tool_map_file",
                        "map_tools", "map_targets"],
     "hark_plr": ["available", "filename", "z"],
+    "exclude_object": ["objects", "excluded_objects", "current_object"],
     "filament_switch_sensor filament_sensor": ["filament_detected"],
     "k2_motor_bus": ["motors_ready"],
     "output_pin chamber_led": ["value"],
@@ -73,7 +77,9 @@ OBJECTS = {
     "pa_pressure_log": ["last"],
     "hark_calib": ["pending"],
     "gcode_macro _PA_STATIC_SAVE": ["last"],
-    "gcode_macro _PA_AUTO": ["on_load"],
+    "gcode_macro _PA_AUTO": ["on_load", "on_print_start", "method"],
+    "hark_print_cal": ["pa_on_load", "pa_on_print_start", "mesh",
+                       "pa_method", "pa_next"],
     "gcode_macro _STAGE": ["text"],
     "hark_update": ["installed", "latest", "update_available", "updating",
                     "notes"],
@@ -775,22 +781,72 @@ class Moonraker:
 
 
 class Eta:
-    """Slicer M73 remaining-time markers, indexed by file position."""
-    def __init__(self):
+    """Slicer M73 remaining-time markers, indexed by file position.
+
+    The file is read locally when Klipper runs on the K2; when Klipper runs
+    on an external host (k2-host) the files live there, so the markers are
+    streamed through Moonraker once per print in a background thread."""
+    MARK = re.compile(rb"^M73 P\d+ R(\d+)", re.M)
+
+    def __init__(self, base=None):
+        self.base = base              # callable -> Moonraker URL, or None
         self.filename = None
         self.marks = []
+        self.loading = False
+        self.failed_at = 0.
+
+    def _scan_local(self, filename):
+        with open(os.path.join(GCODE_DIR, filename), "rb") as f:
+            data = f.read()
+        return [(m.start(), int(m.group(1)))
+                for m in self.MARK.finditer(data)]
+
+    def _scan_remote(self, filename):
+        marks, pos, tail = [], 0, b""
+        url = (self.base().rstrip("/") + "/server/files/gcodes/"
+               + urllib.parse.quote(filename))
+        with urllib.request.urlopen(url, timeout=20) as r:
+            while True:
+                chunk = r.read(1 << 18)
+                if not chunk:
+                    break
+                buf = tail + chunk
+                start = pos - len(tail)
+                # Keep the last partial line for the next chunk
+                cut = buf.rfind(b"\n") + 1
+                for m in self.MARK.finditer(buf, 0, cut):
+                    marks.append((start + m.start(), int(m.group(1))))
+                tail = buf[cut:]
+                pos += len(chunk)
+        return marks
+
+    def _load(self, filename):
+        try:
+            marks = self._scan_remote(filename)
+            if self.filename == filename:
+                self.marks = marks
+            print("eta: %d M73 markers for %s via Moonraker"
+                  % (len(marks), filename), flush=True)
+        except Exception as e:
+            self.failed_at = time.time()
+            print("eta: could not read %s via Moonraker: %s"
+                  % (filename, e), flush=True)
+        finally:
+            self.loading = False
 
     def remaining_min(self, filename, file_position):
         if filename != self.filename:
-            self.filename, self.marks = filename, []
+            self.filename, self.marks, self.failed_at = filename, [], 0.
             try:
-                with open(os.path.join(GCODE_DIR, filename), "rb") as f:
-                    data = f.read()
-                self.marks = [(m.start(), int(m.group(1)))
-                              for m in re.finditer(rb"^M73 P\d+ R(\d+)",
-                                                   data, re.M)]
+                self.marks = self._scan_local(filename)
             except OSError:
-                pass
+                self.failed_at = -1.   # not local: fetch below
+        if (not self.marks and self.failed_at and not self.loading
+                and self.base and filename
+                and time.time() - self.failed_at > 60):
+            self.loading = True
+            threading.Thread(target=self._load, args=(filename,),
+                             daemon=True).start()
         best = None
         for pos, rem in self.marks:
             if pos > file_position:
@@ -1015,6 +1071,7 @@ class DataThread(threading.Thread):
         sync_at = 0.
         was_ready = False
         storage_at = 0.
+        timelapse_at = 0.
         while True:
             mr = Moonraker(self.cfg.get("screen", "moonraker"))
             st, err = {}, None
@@ -1024,7 +1081,12 @@ class DataThread(threading.Thread):
                     err = "Klipper " + st.get("webhooks", {}).get("state",
                                                                    "?")
                 if time.time() - settings_at > 30:
-                    self.screen.timelapse = mr.timelapse()
+                    if time.time() >= timelapse_at:
+                        self.screen.timelapse = mr.timelapse()
+                        # Not installed (404): ask again in an hour, not
+                        # every 30 s
+                        timelapse_at = time.time() + (
+                            0 if self.screen.timelapse is not None else 3600)
                     self.screen.settings = mr.settings()
                     self.screen.filaments = mr.filaments()
                     settings_at = time.time()
@@ -1180,6 +1242,8 @@ class Screen:
         # None, "error"}; file_info caches each file's metadata/thumbnail
         self.files = None
         self.file_info = {}
+        # Objects on the bed while printing (exclude one): {"page"} or None
+        self.objects_view = None
         self.files_lock = threading.Lock()
         try:
             with open(PA_ACK_FILE) as f:
@@ -1227,6 +1291,8 @@ class Screen:
         self.z_adjust = 0.
         self.z_print = None
         self.zone_pick = False
+        # Settings > Print calibration sub-page
+        self.cal_page = False
         self.zone_name = None
         self.modal_on = False
         self.alert_ack = None
@@ -1238,7 +1304,7 @@ class Screen:
             self.update_snooze = {}
         self.dirty = True
         self.ip = "?"
-        self.eta = Eta()
+        self.eta = Eta(lambda: self.cfg.get("screen", "moonraker"))
         self.fb = os.open(FB, os.O_RDWR)
         self.apply_config()
 
@@ -1664,7 +1730,10 @@ class Screen:
         if stamp and stamp != self.pa_static_ack:
             return {"static": True, "slot": static.get("slot"),
                     "saved": bool(static.get("saved")),
-                    "reliable": bool(static.get("saved")),
+                    # a sweep run without SAVE=1 still has a good value
+                    "reliable": bool(static.get("saved")) or
+                    static.get("reason") == "not_saved",
+                    "how": static.get("how"), "r2": static.get("r2"),
                     "fitted": static.get("pa"),
                     "measured": static.get("measured"),
                     "scale": static.get("scale"),
@@ -1703,10 +1772,12 @@ class Screen:
             return round(st.get(name, {}).get(key) or 0)
         ps = st.get("print_stats", {})
         vs = st.get("virtual_sdcard", {})
-        rem = None
-        if ps.get("state") == "printing":
-            rem = self.eta.remaining_min(ps.get("filename", ""),
-                                         vs.get("file_position", 0))
+        rem = self.print_eta(st) if ps.get("state") in (
+            "printing", "paused") else None
+        rem = rem and (round(rem[0]), rem[1])
+        rem = [rem, round((ps.get("print_duration") or 0) / 60),
+               (ps.get("info") or {}).get("current_layer"),
+               (ps.get("info") or {}).get("total_layer")]
         z = st.get("gcode_move", {}).get("gcode_position", [0, 0, 0])[2]
         return json.dumps([
             self.page, err, ps.get("state"), ps.get("filename"),
@@ -1722,7 +1793,7 @@ class Screen:
             round(((st.get("heater_fan hotend_fan") or {}).get("rpm") or 0)
                   / 50),
             (st.get("heater_fan hotend_fan") or {}).get("speed"),
-            st.get("hark_fans"), round(z, 2), rem,
+            st.get("hark_fans"), self.flow_auto(st), round(z, 2), rem,
             st.get("k2_cfs"), st.get("hark_cfs_slots"),
             st.get("filament_switch_sensor filament_sensor"),
             st.get("k2_motor_bus"), st.get("output_pin chamber_led"),
@@ -1734,7 +1805,7 @@ class Screen:
             self.track_stage(st), self.console[-2:],
             self.notice_key(st, err),
             bool(self.thumb and self.thumb[1] is not None),
-            self.prefs, self.zone_pick, self.zone_name, self.z_adjust,
+            self.prefs, self.zone_pick, self.cal_page, self.zone_name, self.z_adjust,
             self.temp_pick, self.temp_target, self.fans_open,
             self.usb, self.usb_job and self.usb_job.get("kind"),
             self.usb_job and self.usb_job.get("title"),
@@ -1751,6 +1822,7 @@ class Screen:
             # the Settings page shows the time
             time.strftime("%H:%M") if self.page == "settings" else "",
             self.files_key(),
+            self.objects_view, st.get("exclude_object"),
             # the stage timer ticks every 2 s while a stage runs
             int(time.time() / 2) if self.stage_log and self.stage_log[-1][0]
             else 0],
@@ -1792,6 +1864,9 @@ class Screen:
         if self.files is not None and st.get("print_stats", {}).get(
                 "state") in ("printing", "paused"):
             self.files = None
+        if self.objects_view is not None and st.get("print_stats", {}).get(
+                "state") not in ("printing", "paused"):
+            self.objects_view = None
         if err:
             self.draw_offline(d, body, err,
                               st.get("webhooks", {}).get("state_message", ""))
@@ -1799,6 +1874,8 @@ class Screen:
             self.draw_editor(d, body, st)
         elif self.files is not None:
             self.draw_files(d, body, st)
+        elif self.objects_view is not None:
+            self.draw_objects(d, body, st)
         else:
             getattr(self, "page_" + self.page)(d, body, st)
         self.draw_nav(d)
@@ -2096,7 +2173,19 @@ class Screen:
         else:
             head = "Not saved: result not reliable"
         self.text(d, (W // 2, 168), head, "s", col, anchor="mm")
-        if res.get("static"):
+        if res.get("static") and res.get("how") == "sweep":
+            if fitted is not None and (saved or good):
+                notes = ["Moving sweep over the chute, fit R\u00b2 %.2f"
+                         % (res.get("r2") or 0)]
+                if not saved:
+                    notes.append("Not saved: the slot keeps its value")
+            elif res.get("reason") == "implausible":
+                notes = ["%.3f is outside the expected range" % (
+                    res.get("fitted") or 0), "the slot keeps its value"]
+            else:
+                notes = ["No clear result from the sweep",
+                         "the slot keeps its value"]
+        elif res.get("static"):
             if saved and res.get("scale") and res.get("scale") != 1:
                 notes = ["Measured %.4f x %.2f for %s" % (
                     res.get("measured") or 0, res.get("scale"),
@@ -2173,6 +2262,12 @@ class Screen:
                                 "Calibrate PA for this spool?\n"
                                 "About 3 min, heats to %d°" % temp,
                                 "PA_CAL_STATIC SLOT=E SAVE=1"), "accent"))
+                actions.append(("PA sweep", ("confirm",
+                                "Run the PA sweep for this spool and save"
+                                " it?\nAbout 4 min, heats to %d°. Load &"
+                                " purge first if it was only pushed in."
+                                % temp, "PA_SWEEP_CAL SLOT=E SAVE=1"),
+                                "accent"))
             else:
                 actions.append(("Load", ("confirm",
                                 "Push the filament in at the back until it"
@@ -2190,6 +2285,11 @@ class Screen:
                             "About 3 min, heats to %d°" % (slot, temp),
                             "PA_CAL_STATIC SLOT=%s SAVE=1" % slot),
                             "accent"))
+            actions.append(("PA sweep", ("confirm",
+                            "Run the PA sweep for slot %s and save it?\n"
+                            "About 4 min, heats to %d°" % (slot, temp),
+                            "PA_SWEEP_CAL SLOT=%s SAVE=1" % slot),
+                            "accent"))
         elif rec.get("loaded"):
             q = ("Load slot %s and purge out %s?\nHeats to %d°"
                  % (slot, active, temp)) if active else \
@@ -2205,6 +2305,11 @@ class Screen:
                             ("CFS_LOAD_SLOT SLOT=%s" % slot) if auto else
                             "CFS_LOAD_SLOT SLOT=%s COOL=0\nPA_CAL_STATIC SLOT=%s"
                             " SAVE=1" % (slot, slot)), "accent"))
+            actions.append(("PA sweep", ("confirm",
+                            "Load slot %s, then run the PA sweep and save"
+                            " it?\nAbout 6 min, heats to %d°" % (slot, temp),
+                            "CFS_LOAD_SLOT SLOT=%s COOL=0\nPA_SWEEP_CAL "
+                            "SLOT=%s SAVE=1" % (slot, slot)), "accent"))
         if rec.get("loaded"):
             # Printed tests: the printer prints them and asks for the best
             what = "the external spool" if slot == "E" else "slot %s" % slot
@@ -2315,6 +2420,45 @@ class Screen:
                                "rect": (cx - r - 8, cy - r - 8, cx + r + 8,
                                         cy + r + 8)})
 
+    @staticmethod
+    def dur(minutes):
+        minutes = max(0, int(round(minutes)))
+        if minutes >= 60:
+            return "%dh %02dm" % (minutes // 60, minutes % 60)
+        return "%d min" % minutes
+
+    def print_eta(self, st):
+        """(minutes left, guessed) for the print, or None. The slicer's M73
+        markers first; without them, the time so far scaled by how much of
+        the file is done (once it is far enough in to mean something)."""
+        ps = st.get("print_stats", {})
+        vs = st.get("virtual_sdcard", {})
+        rem = self.eta.remaining_min(ps.get("filename", ""),
+                                     vs.get("file_position", 0))
+        if rem is not None:
+            return rem, False
+        prog = vs.get("progress") or 0
+        spent = ps.get("print_duration") or 0
+        if prog >= 0.03 and spent >= 300:
+            return spent * (1 - prog) / prog / 60., True
+        return None
+
+    def print_facts(self, st):
+        """Layer, time printing and start time, as (label, value) pairs."""
+        ps = st.get("print_stats", {})
+        info = ps.get("info") or {}
+        out = []
+        cur, tot = info.get("current_layer"), info.get("total_layer")
+        if tot:
+            out.append(("Layer", "%d / %d" % (cur or 0, tot)))
+        spent = ps.get("print_duration") or 0
+        if spent > 0:
+            out.append(("Printing for", self.dur(spent / 60.)))
+        used = ps.get("filament_used") or 0
+        if used > 0:
+            out.append(("Filament", "%.1f m" % (used / 1000.)))
+        return out
+
     def page_status(self, d, body, st):
         x0, y0, x1, y1 = body
         pad = 14
@@ -2338,10 +2482,20 @@ class Screen:
             prog = st.get("display_status", {}).get("progress") or \
                 st.get("virtual_sdcard", {}).get("progress", 0)
             prog = max(0., min(1., prog))
-            rem = self.eta.remaining_min(
-                ps.get("filename", ""),
-                st.get("virtual_sdcard", {}).get("file_position", 0))
+            eta = self.print_eta(st) if state in ("printing",
+                                                    "paused") else None
             z = st.get("gcode_move", {}).get("gcode_position", [0, 0, 0])[2]
+
+            def left_text(eta):
+                if eta is None:
+                    return "Working out time left", None
+                rem, guess = eta
+                hrs = ("~" if guess else "") + self.dur(rem) + " left"
+                if state == "paused":
+                    return hrs, "when resumed"
+                done = time.strftime("%H:%M", local_time(
+                    time.time() + rem * 60, self.zone()))
+                return hrs, "done about " + done
             thumb = self.thumb if self.thumb and self.thumb[0] == ps.get(
                 "filename") else None
             if thumb and thumb[1] is not None:
@@ -2353,29 +2507,41 @@ class Screen:
                                   state == "printing")
                 tx = pbox[2] + 18
                 self.text(d, (tx, ly + 38), "%d%%" % round(prog * 100), "xl")
-                if state == "printing" and rem is not None:
-                    done = time.strftime("%H:%M", local_time(
-                        time.time() + rem * 60, self.zone()))
-                    hrs = "%dh %02dm" % (rem // 60, rem % 60) \
-                        if rem >= 60 else "%d min" % rem
-                    self.text(d, (tx, ly + 124), hrs + " left", "m",
+                if state in ("printing", "paused"):
+                    big, small = left_text(eta)
+                    self.text(d, (tx, ly + 116), big,
+                              "m" if eta else "xs",
+                              "text" if eta else "muted",
                               width=left[2] - 18 - tx)
-                    self.text(d, (tx, ly + 166), "done about " + done, "xs",
-                              "muted")
+                    if small:
+                        self.text(d, (tx, ly + 154), small, "xs", "muted")
+                    facts = dict(self.print_facts(st))
+                    if "Printing for" in facts:
+                        self.text(d, (tx, ly + 184),
+                                  facts["Printing for"] + " so far", "xs",
+                                  "muted")
                 bar = (lx, ly + 232, left[2] - 18, ly + 262)
             else:
                 self.text(d, (lx, ly + 44), "%d%%" % round(prog * 100),
                           "xl")
-                if state == "printing" and rem is not None:
-                    done = time.strftime("%H:%M", local_time(
-                        time.time() + rem * 60, self.zone()))
-                    hrs = "%dh %02dm" % (rem // 60, rem % 60) \
-                        if rem >= 60 else "%d min" % rem
-                    self.text(d, (left[2] - 18, ly + 58), hrs + " left",
-                              "m", anchor="ra")
-                    self.text(d, (left[2] - 18, ly + 98),
-                              "done about " + done, "xs", "muted",
-                              anchor="ra")
+                if state in ("printing", "paused"):
+                    big, small = left_text(eta)
+                    self.text(d, (left[2] - 18, ly + 58), big,
+                              "m" if eta else "xs",
+                              "text" if eta else "muted", anchor="ra")
+                    if small:
+                        self.text(d, (left[2] - 18, ly + 98), small, "xs",
+                                  "muted", anchor="ra")
+                    # Layer, time so far, filament: a row under the bar
+                    facts = self.print_facts(st)
+                    if facts:
+                        cw = (left[2] - 18 - lx) // len(facts)
+                        for i, (label, value) in enumerate(facts):
+                            fx = lx + i * cw
+                            self.text(d, (fx, ly + 200), label, "xxs",
+                                      "muted")
+                            self.text(d, (fx, ly + 222), value, "s",
+                                      width=cw - 8)
                 bar = (lx, ly + 150, left[2] - 18, ly + 180)
             d.rounded_rectangle(bar, radius=15, fill=self.c["background"],
                                 outline=self.c["panel_edge"], width=2)
@@ -2404,6 +2570,11 @@ class Screen:
                 ztxt = "Z %.2f mm" % z
                 if thumb and thumb[2] > 0:
                     ztxt += " of %.1f" % thumb[2]
+                    info = ps.get("info") or {}
+                    if info.get("total_layer") and thumb[1] is not None:
+                        ztxt = "Z %.1f / %.1f mm  ·  layer %d / %d" % (
+                            z, thumb[2], info.get("current_layer") or 0,
+                            info["total_layer"])
                 self.text(d, (lx, left[3] - 30), ztxt, "s", "muted",
                           anchor="lm")
         else:
@@ -2716,7 +2887,12 @@ class Screen:
              busy, "play" if ps == "paused" else "pause"),
             ("Cancel", ("confirm", "Cancel the print?", "CANCEL_PRINT"),
              "error", busy, "stop"),
-            ("Home", ("gcode", "G28"), "accent", not busy, "home"),
+            # With Z unknown, homing brings the bed up to the nozzle at the
+            # centre (with Z homed, G28 keeps it and homes X and Y)
+            ("Home", ("gcode", "G28") if "z" in (st.get("toolhead") or {})
+             .get("homed_axes", "") else ("confirm", "Home the printer? The"
+             " bed comes up to the nozzle to measure Z: take any print off"
+             " the bed first.", "G28"), "accent", not busy, "home"),
             ("Deep clean", ("confirm", "Heat and deep-clean the nozzle?",
                             "NOZZLE_DEEP_CLEAN"), "accent", not busy,
              "clean"),
@@ -2753,14 +2929,17 @@ class Screen:
         saved = float(sp.get("z_offset") or 0.)
         offset = float((st.get("gcode_move") or {}).get(
             "homing_origin", [0, 0, 0])[2])
-        cols = 4
+        cols = 5
         bw = (x1 - x0 - (cols + 1) * pad) // cols
         bh = 150
+        objs = (st.get("exclude_object") or {}).get("objects") or []
         top = list(grid) + [
             ("Light off" if light else "Light on",
              ("gcode", "SET_PIN PIN=chamber_led VALUE=%d" % (0 if light
                                                              else 1)),
              "accent", True, "light_on" if light else "light"),
+            ("Objects (%d)" % len(objs) if objs else "Objects",
+             ("objects_open",), "accent", len(objs) > 0, "bed"),
             ("Save Z %+.3f" % (saved + self.z_adjust), ("z_save",),
              "ok", abs(self.z_adjust) > 1e-6, None)]
         for i, (label, action, color, enabled, icon) in enumerate(top):
@@ -3082,6 +3261,8 @@ class Screen:
             default = all(slot == default_slot(t, targets) for t, slot in
                           (mapping or {}).items())
             try:
+                if (fs or {}).get("pa_first"):
+                    mr.run_gcode("PRINT_CAL PA_NEXT=1")
                 try:
                     mr.run_gcode(tool_map_script(path, mapping or {}))
                     mapped = True
@@ -3264,6 +3445,112 @@ class Screen:
         self.button(d, (x0 + 3 * pad + 2 * bw, by, x1 - pad, by + 48),
                     "Close", ("files_close",), "muted", True, "s")
 
+    @staticmethod
+    def object_label(name):
+        """EXCLUDE_OBJECT names, tidied for the screen: the slicer's id and
+        copy suffix and file extension off, underscores as spaces."""
+        n = re.sub(r"_ID_\d+_COPY_\d+$", "", name.upper())
+        n = re.sub(r"\.(STL|3MF|STEP|STP|OBJ)", "", n)
+        return n.replace("_", " ").strip().lower() or name
+
+    def draw_objects(self, d, body, st):
+        x0, y0, x1, y1 = body
+        pad = 14
+        eo = st.get("exclude_object") or {}
+        objs = eo.get("objects") or []
+        excluded = set(eo.get("excluded_objects") or [])
+        current = eo.get("current_object")
+        active = [o for o in objs if o.get("name") not in excluded]
+        self.text(d, (x0 + pad, y0 + 8), "Objects on the bed", "s")
+        self.text(d, (x1 - pad, y0 + 12),
+                  "%d printing, %d excluded" % (len(active), len(excluded)),
+                  "xs", "muted", anchor="ra")
+        # Bed map (Y up), 260 mm square
+        top = y0 + 44
+        m = y1 - pad - top
+        mb = (x0 + pad, top, x0 + pad + m, top + m)
+        d.rounded_rectangle(mb, radius=12, fill=self.c["background"],
+                            outline=self.c["panel_edge"], width=2)
+        bed = 260.
+
+        def to_px(px, py):
+            return (mb[0] + 6 + px / bed * (m - 12),
+                    mb[3] - 6 - py / bed * (m - 12))
+        # Can't exclude the last object left: that's a cancel
+        can = len(active) > 1
+        # Excluded first, the one printing now last: overlapping markers
+        # show the ones that matter
+        order = sorted(range(len(objs)), key=lambda k: (
+            objs[k].get("name") not in excluded,
+            objs[k].get("name") == current))
+        for i in order:
+            o = objs[i]
+            name = o.get("name", "")
+            gone = name in excluded
+            now = name == current
+            col = (self.c["muted"] if gone else
+                   self.c["accent"] if now else self.c["text"])
+            poly = o.get("polygon") or []
+            if len(poly) >= 3:
+                pts = [to_px(px, py) for px, py in poly]
+                d.polygon(pts, fill=mix(self.c["background"], col,
+                                        0.10 if gone else 0.28),
+                          outline=col)
+            c = o.get("center")
+            if not c and poly:
+                c = (sum(p[0] for p in poly) / len(poly),
+                     sum(p[1] for p in poly) / len(poly))
+            if c:
+                cx, cy = to_px(c[0], c[1])
+                r = 15
+                d.ellipse((cx - r, cy - r, cx + r, cy + r),
+                          fill=self.c["background"], outline=col, width=2)
+                self.text(d, (cx, cy), str(i + 1), "xs", col, anchor="mm")
+                if gone:
+                    d.line((cx - r, cy + r, cx + r, cy - r), fill=col,
+                           width=2)
+                elif can:
+                    self.buttons.append((int(cx - 24), int(cy - 24),
+                                         int(cx + 24), int(cy + 24),
+                                         ("objects_pick", name, i + 1)))
+        # List
+        lx = mb[2] + pad
+        rh, gap = 52, 6
+        per = max(1, (y1 - pad - 56 - top) // (rh + gap))
+        pages = max(1, (len(objs) + per - 1) // per)
+        page = min(self.objects_view.get("page", 0), pages - 1)
+        self.objects_view["page"] = page
+        for j, o in enumerate(objs[page * per:(page + 1) * per]):
+            i = page * per + j
+            name = o.get("name", "")
+            gone = name in excluded
+            now = name == current
+            by = top + j * (rh + gap)
+            box = (lx, by, x1 - pad, by + rh)
+            col = self.c["accent"] if now else None
+            self.panel(d, box, col, fill=self.c["background"] if gone
+                       else None)
+            tc = "muted" if gone else "text"
+            self.text(d, (box[0] + 12, by + rh // 2), "%d" % (i + 1), "s",
+                      "accent" if now else tc, anchor="lm")
+            self.text(d, (box[0] + 44, by + 17), self.object_label(name),
+                      "xs", tc, anchor="lm", width=box[2] - box[0] - 54)
+            sub = ("excluded" if gone else "printing now" if now else
+                   "tap to exclude" if can else "last object left")
+            self.text(d, (box[0] + 44, by + 38), sub, "xxs",
+                      "accent" if now and not gone else "muted", anchor="lm",
+                      width=box[2] - box[0] - 54)
+            if not gone and can:
+                self.buttons.append((*box, ("objects_pick", name, i + 1)))
+        by = y1 - pad - 48
+        bw = (x1 - pad - lx - 2 * 8) // 3
+        self.button(d, (lx, by, lx + bw, by + 48), "Prev",
+                    ("objects_page", -1), "muted", page > 0, "xs")
+        self.button(d, (lx + bw + 8, by, lx + 2 * bw + 8, by + 48), "Next",
+                    ("objects_page", 1), "muted", page < pages - 1, "xs")
+        self.button(d, (lx + 2 * bw + 16, by, x1 - pad, by + 48), "Close",
+                    ("objects_close",), "muted", True, "xs")
+
     def draw_file_detail(self, d, body, st):
         fs = self.files
         path = fs["pick"]
@@ -3331,9 +3618,31 @@ class Screen:
                         ("gcode", "LOAD_FILAMENT SLOT=E"), "accent", idle,
                         "s")
         else:
-            bw = (x1 - x0 - pad * 3) // 2
-            boxes = [(x0 + pad, by, x0 + pad + bw, by + 48), None,
-                     (x0 + 2 * pad + bw, by, x1 - pad, by + 48)]
+            pc = st.get("hark_print_cal") or {}
+            if "pa_next" in pc:
+                # Measure PA before this print (PRINT_CAL PA_NEXT=1 just
+                # before it starts); shown on when every print measures
+                bw = (x1 - x0 - pad * 4) // 3
+                boxes = [(x0 + pad + i * (bw + pad), by,
+                          x0 + pad + i * (bw + pad) + bw, by + 48)
+                         for i in range(3)]
+                boxes[2] = (boxes[2][0], by, x1 - pad, by + 48)
+                every = (st.get("hark_flow_cal") or {}).get("pa_auto")
+                if every is None:
+                    every = pc.get("pa_on_print_start")
+                if every:
+                    self.button(d, boxes[1], "PA: every print", None,
+                                "accent", False, "s")
+                else:
+                    fs["pa_next_live"] = bool(pc.get("pa_next"))
+                    on = bool(fs.get("pa_first") or fs["pa_next_live"])
+                    self.button(d, boxes[1], "Measure PA first",
+                                ("files_pa_first",),
+                                "accent" if on else "muted", idle, "s")
+            else:
+                bw = (x1 - x0 - pad * 3) // 2
+                boxes = [(x0 + pad, by, x0 + pad + bw, by + 48), None,
+                         (x0 + 2 * pad + bw, by, x1 - pad, by + 48)]
         self.button(d, boxes[0], "Back", ("files_back",), "muted", True, "s")
         self.button(d, boxes[2],
                     "Starting…" if fs.get("starting") else "Print",
@@ -3457,6 +3766,8 @@ class Screen:
     def page_settings(self, d, body, st):
         if self.zone_pick:
             return self.draw_zone_pick(d, body)
+        if self.cal_page:
+            return self.draw_cal_page(d, body, st)
         x0, y0, x1, y1 = body
         pad = 14
         cur = self.current_prefs(st)
@@ -3473,9 +3784,20 @@ class Screen:
                             cur["light_off"] == v) for v, n in LIGHT_OFF]),
             ("Idle off", [(n, ("pref", "idle", v),
                            cur["idle"] == v) for v, n in IDLE_OFF]),
+            # Automatic PA, flow calibration and the bed mesh at print
+            # start live on their own page (draw_cal_page)
+            ("Print cal", [("Auto PA, flow cal, bed mesh  >",
+                            ("cal_page",), False)]),
+            # Which flow ratio prints (hark_cfs_slots REEL_FLOW): the one the
+            # file was sliced with, or each reel's saved (calibrated) one
+            ("Flow", [(n, ("gcode", "REEL_FLOW ENABLE=%d" % v),
+                       self.reel_flow(st) == v)
+                      for v, n in ((0, "Slicer's"),
+                                   (1, "Reel's calibrated"))]),
         ]
-        rh, gap = 42, 7
-        y = y0 + 8
+        # 34 + 5 fits ten rows (with time-lapse) in the 416 px body
+        rh, gap = 34, 5
+        y = y0 + 6
         for label, opts in rows:
             self.text(d, (x0 + pad, y + rh // 2), label, "s", "muted",
                       anchor="lm")
@@ -3747,6 +4069,21 @@ class Screen:
             return text + ", not turning", "error"
         return text, "muted"
 
+    @staticmethod
+    def reel_flow(st):
+        """1 when each reel's saved flow ratio prints (the default)."""
+        on = (st.get("hark_cfs_slots") or {}).get("reel_flow")
+        return 0 if on is False else 1
+
+    @staticmethod
+    def flow_auto(st):
+        """1 when the flow calibration runs at print start."""
+        auto = (st.get("hark_flow_cal") or {}).get("auto")
+        if auto is None:
+            auto = (st.get("gcode_macro _FLOW_AUTO") or {}).get(
+                "on_print_start", 0)
+        return 1 if auto else 0
+
     def draw_storage_row(self, d, body, y, rh, st):
         x0, y0, x1, y1 = body
         pad = 14
@@ -3792,6 +4129,88 @@ class Screen:
             fx = x1 - pad - (len(small) - i) * (fw + 8) + 8
             self.button(d, (fx, y, fx + fw, y + rh), text, action, colour,
                         enabled, "xs")
+
+    def draw_cal_page(self, d, body, st):
+        """Settings > Print calibration: what runs on its own before a
+        print. Saved on the printer (PRINT_CAL, FLOW_CAL_AUTO), so the
+        choice survives a restart."""
+        x0, y0, x1, y1 = body
+        # five rows of 40 + 8 clear the Back button in the 416 px body
+        pad, label_w, rh, gap = 14, 190, 40, 8
+        pc = st.get("hark_print_cal")
+        pa = st.get("gcode_macro _PA_AUTO") or {}
+        if pc:
+            pa_load, pa_start = pc.get("pa_on_load"), pc.get("pa_on_print_start")
+            mesh = pc.get("mesh", 1)
+            set_pa = lambda k, v: "PRINT_CAL %s=%d" % (k, v)
+        else:
+            # older firmware: the macro variables only (lost at a restart)
+            pa_load, pa_start, mesh = pa.get("on_load"), pa.get("on_print_start"), None
+            set_pa = lambda k, v: ("SET_GCODE_VARIABLE MACRO=_PA_AUTO VARIABLE=%s VALUE=%d"
+                                   % ({"PA_LOAD": "on_load", "PA_START": "on_print_start"}[k], v))
+        self.text(d, (x0 + pad, y0 + 10), "Print calibration", "m",
+                  width=x1 - x0 - 2 * pad)
+        self.text(d, (x0 + pad, y0 + 44),
+                  "Runs on its own before printing. Saved on the printer.",
+                  "xs", "muted",
+                  width=x1 - x0 - 2 * pad)
+        # What START_PRINT obeys at every print start: PA_CAL_AUTO
+        # (hark_flow_cal pa_auto) where the firmware has it, else the
+        # _PA_AUTO variable. Next print = PRINT_CAL PA_NEXT=1, run once
+        # (the rear spool too) and cleared by START_PRINT.
+        fc = st.get("hark_flow_cal") or {}
+        every = fc.get("pa_auto")
+        if every is None:
+            every = pa_start
+            set_every = lambda v: set_pa("PA_START", v)
+        else:
+            set_every = lambda v: "PA_CAL_AUTO ENABLE=%d%s" % (
+                v, "\nPRINT_CAL PA_START=%d" % v if pc else "")
+        nxt = pc.get("pa_next") if pc else None
+        method = pc.get("pa_method") if pc else None
+        before = [("Off", set_every(0) + (
+                      "\nPRINT_CAL PA_NEXT=0" if nxt is not None else ""),
+                   not every and not nxt),
+                  ("Every print", set_every(1) + (
+                      "\nPRINT_CAL PA_NEXT=0" if nxt is not None else ""),
+                   bool(every))]
+        if nxt is not None:
+            before.append(("Next print", set_every(0) +
+                           "\nPRINT_CAL PA_NEXT=1", bool(nxt) and not every))
+        rows = [
+            ("PA when loading", [(n, ("gcode", set_pa("PA_LOAD", v)),
+                                  int(bool(pa_load)) == v)
+                                 for v, n in ((0, "Off"), (1, "Measure + save"))]),
+            ("PA before print", [(n, ("gcode", g), on)
+                                 for n, g, on in before]),
+        ]
+        if method:
+            rows.append(("PA method", [
+                (n, ("gcode", "PRINT_CAL PA_METHOD=%s" % m), method == m)
+                for m, n in (("step", "Step test"), ("sweep", "Sweep"),
+                             ("blend", "Blend"))]))
+        rows.append(("Flow cal", [(n, ("gcode", "FLOW_CAL_AUTO ENABLE=%d" % v),
+                                   self.flow_auto(st) == v)
+                                  for v, n in ((0, "Off"),
+                                               (1, "Every print start"))]))
+        if mesh is not None:
+            rows.append(("Bed levelling", [(n, ("gcode", "PRINT_CAL MESH=%d" % v),
+                                            int(bool(mesh)) == v)
+                                           for v, n in ((0, "Off (Z tap only)"),
+                                                        (1, "Mesh every print"))]))
+        y = y0 + 84
+        for label, opts in rows:
+            self.text(d, (x0 + pad, y + rh // 2), label, "s", "muted",
+                      anchor="lm")
+            bx = x0 + pad + label_w
+            bw = (x1 - pad - bx - (len(opts) - 1) * 10) // len(opts)
+            for i, (text, action, on) in enumerate(opts):
+                box = (bx + i * (bw + 10), y, bx + i * (bw + 10) + bw, y + rh)
+                self.button(d, box, text, action,
+                            "accent" if on else "muted", True, "s")
+            y += rh + gap
+        self.button(d, (x0 + pad, y1 - 58, x0 + pad + 200, y1 - 10), "Back",
+                    ("cal_back",), "muted", True, "s")
 
     def draw_zone_pick(self, d, body):
         x0, y0, x1, y1 = body
@@ -4303,6 +4722,7 @@ class Screen:
             self.dirty = True
             if kind == "page":
                 self.zone_pick = False
+                self.cal_page = False
                 if action[1] == "settings":
                     self.zone_name = None    # read again when shown
                 if action[1] != self.page or self.editor:
@@ -4312,6 +4732,7 @@ class Screen:
                 self.editor = None
                 self.kb = None
                 self.files = None
+                self.objects_view = None
             elif kind == "gcode":
                 if action[1] in label:
                     self.running = (label[action[1]], time.time())
@@ -4333,8 +4754,36 @@ class Screen:
                 self.want_file_info(mr)
             elif kind == "files_close":
                 self.files = None
+            elif kind == "objects_open":
+                self.objects_view = {"page": 0}
+            elif kind == "objects_close":
+                self.objects_view = None
+            elif kind == "objects_page" and self.objects_view is not None:
+                self.objects_view["page"] = max(
+                    0, self.objects_view.get("page", 0) + action[1])
+            elif kind == "objects_pick":
+                name, num = action[1], action[2]
+                arg = ('"%s"' % name) if " " in name else name
+                self.confirm = (
+                    "Exclude object %d (%s)? It is skipped for the rest of "
+                    "this print; this can't be undone."
+                    % (num, (lambda t: t if len(t) <= 34 else
+                             t[:33].rstrip() + "\u2026")(
+                                 self.object_label(name))),
+                    "EXCLUDE_OBJECT NAME=%s" % arg)
             elif kind == "files_print":
                 self.start_print(mr, action[1])
+            elif kind == "files_pa_first" and self.files:
+                fs = self.files
+                if fs.get("pa_first") or fs.get("pa_next_live"):
+                    # off again, including a "Next print" set on the
+                    # Print calibration page
+                    fs["pa_first"] = False
+                    if fs.get("pa_next_live"):
+                        mr.gcode("PRINT_CAL PA_NEXT=0")
+                        fs["pa_next_live"] = False
+                else:
+                    fs["pa_first"] = True
             elif kind == "files_map_open" and self.files:
                 self.files["map_pick"] = action[1]
             elif kind == "files_map" and self.files:
@@ -4393,6 +4842,10 @@ class Screen:
                 self.set_pref(action[1], action[2], mr, self.last_st)
             elif kind == "zone_pick":
                 self.zone_pick = True
+            elif kind == "cal_page":
+                self.cal_page = True
+            elif kind == "cal_back":
+                self.cal_page = False
             elif kind == "zone_back":
                 self.zone_pick = False
             elif kind == "zone_set":
@@ -4509,7 +4962,8 @@ class Screen:
                 else:
                     if script in label:
                         self.running = (label[script], time.time())
-                    elif "PA_CAL_RUN" in script or "PA_CAL_STATIC" in script:
+                    elif ("PA_CAL_RUN" in script or "PA_CAL_STATIC" in script
+                          or "PA_SWEEP_CAL" in script):
                         self.running = ("Calibrating PA", time.time())
                     elif script.startswith("CFS_LOAD_SLOT"):
                         self.running = ("Loading slot " + script[-1],
@@ -4526,6 +4980,7 @@ class Screen:
                         self.running = ("Starting test print", time.time())
                     if script.startswith(("CFS_LOAD_SLOT", "CFS_UNLOAD",
                                           "PA_CAL_RUN", "PA_CAL_STATIC",
+                                          "PA_SWEEP_CAL",
                                           "LOAD_FILAMENT",
                                           "UNLOAD_FILAMENT", "CALIBRATE_")):
                         self.slot_menu = None
