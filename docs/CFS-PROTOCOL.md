@@ -276,8 +276,9 @@ The observed flow is:
 2. stage 0
 3. stage 4
 4. repeated stage 5 while waiting for the nozzle filament sensor
-5. hotend extruder forward 5 mm
-6. stage 6
+5. hotend extruder forward 5 mm (queued, not waited for)
+6. stage 6 at once: it stops the box feeding. Waiting for the 5 mm move
+   first leaves the box pushing for 5 s more (issue #31)
 7. hotend extruder forward 9 mm
 8. stage 7 with value 3
 9. arm steady print feed and verify state

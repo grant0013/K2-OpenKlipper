@@ -2921,10 +2921,14 @@ class K2CFS:
                         poll=self.load_arrival_poll_interval):
                     break
 
+            # Queue the engage move and send stage 6 (stop feeding) at once,
+            # as stock does: no M400 here. Waiting out the 5 s move first
+            # left the box pushing filament against an extruder taking 1 mm/s,
+            # which can force the PTFE tube out of the buffer (#31). The M400
+            # after E+9 below waits for both moves.
             self.gcode.run_script_from_command(
                 "M83\n"
-                "G1 E%.3f F%.3f\n"
-                "M400"
+                "G1 E%.3f F%.3f"
                 % (self.load_engage_length,
                    self.load_engage_speed * 60.))
             self._load_stage('EXTRUDE STAGE 6', mask, 6)

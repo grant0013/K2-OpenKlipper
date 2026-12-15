@@ -201,6 +201,13 @@ only so far (unit tests, macros rendered from both configs).
   default; not after a cancel. At the end the heaters go off, unless a new
   print has started or the bed was set to another temperature meanwhile
   (idea from @mylife4aiurr's macros).
+- **CFS load: the box is told to stop feeding straight away** (#31, thanks
+  @typekborispav for the log). When filament reached the nozzle sensor, the
+  load waited out its slow 5 mm extruder move (5 s) before sending the stop,
+  and the box could keep pushing meanwhile. That is the likely cause of the
+  PTFE tube being forced out of the buffer, followed by BUFFER_NOT_FULL. The
+  stop now goes out as soon as the move is queued, as in stock. Tested
+  offline only.
 
 
 ## v0.4.25-alpha.1 (2026-11-09)
