@@ -70,6 +70,7 @@ Optionally, Klipper can run on a separate PC over one USB cable
 | Model | Status |
 | --- | --- |
 | K2 / K2 Combo (F021) | Developed and tested here |
+| K2 / K2 Combo (F021) without the bottom bed sensor (`structure_version` 1) | **Not supported yet: the installer refuses it.** Creality's firmware 1.1.8.9 added a config for this version. The bed is lowered to that sensor when a print starts, so without it the bed could keep driving down. `get_sn_mac.sh structure_version` on the printer shows yours |
 | K2 without a CFS (rear spool) | Supported: found automatically at each start ([details](docs/INSTALL.md#printers-without-a-cfs)); tested on our K2 with the CFS unplugged |
 | K2 Pro (F012) | Same motor tuning and boards as the K2 in Creality's config; untested |
 | K2 Plus (F008) | Supported: tested on a real K2 Plus without a CFS from 31 Oct 2026 (homing, Z tilt, probing, chamber heater, full prints, touchscreen). [docs/K2-PLUS-BETA.md](docs/K2-PLUS-BETA.md) is the step-by-step first run; a K2 Plus with a CFS is still untested |
