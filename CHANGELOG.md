@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **The installer and updater refuse a K2 without the bottom bed sensor**
+  (model F021 with `structure_version` 1). Creality's firmware 1.1.8.9 added
+  a config for this K2 version with that sensor switched off.
+  `KZ_ALIGN_BOTTOM`, which `START_PRINT`, filament loading and the
+  calibrations use, lowers the bed until the sensor triggers, so there the
+  bed could keep driving down for up to 60 s. Found by reading the firmware,
+  not seen on a printer. The check runs before anything is changed and
+  `OKL_FORCE=1` does not skip it. Other K2s install as before.
+
 ## v0.4.26-alpha.1 (2026-12-16)
 
 RELEASE-NOTES-v0.4.26-alpha.1.md has the short version.
