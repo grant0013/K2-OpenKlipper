@@ -77,13 +77,17 @@ the time left, layer and print time when Klipper runs on another computer.
 
 ## How much has been tested
 
-- **K2:** a stock Benchy with a filament change finished cleanly on this code,
-  and the maintainer's K2 has printed with most of it for weeks. On that
-  printer Klipper runs on a separate computer. **Installing this version on
-  the K2 itself has not been tried yet.**
-- **K2 Plus:** @mylife4aiurr tested the K2 Plus fixes, including a 56 minute
-  ABS print. The other changes have not been on a K2 Plus.
-- **Not seen on a real printer:** the false tap refusal, and the heat hold.
+- **K2:** a stock Benchy with a filament change and a three hour OrcaSlicer
+  print both finished cleanly, and the maintainer's K2 has printed with most
+  of this code for weeks. On that printer Klipper runs on a separate
+  computer. **Installing this version on a K2 itself has not been tried yet.**
+- **K2 Plus:** @mylife4aiurr installed the merged code on the printer and
+  finished a 1 h 28 min ABS print. That run also covered the Z homing, the
+  reprint hold, the light auto-off and Creality Cloud staying off. It did not
+  have the rebuilt motion library, which came after it.
+- **The rebuilt motion library** gave exactly the same motor steps as the old
+  one on a K2's own processor, but has not printed on one yet.
+- **Not seen on a real printer:** the false tap refusal.
 
 The full list is in [CHANGELOG.md](CHANGELOG.md).
 

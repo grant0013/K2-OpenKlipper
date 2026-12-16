@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.4.26-alpha.1 (DATE)
+## v0.4.26-alpha.1 (2026-12-16)
 
 RELEASE-NOTES-v0.4.26-alpha.1.md has the short version.
 
