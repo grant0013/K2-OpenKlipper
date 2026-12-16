@@ -16,6 +16,7 @@ first, and one command puts the printer back to stock.
 | You need | Notes |
 | --- | --- |
 | A Creality **K2 or K2 Combo** (model F021) | K2 Pro (F012) and K2 Plus (F008) are untested; the installer refuses them unless you force it |
+| The bottom bed sensor | A K2 version without it exists (`structure_version` 1, in Creality's firmware from 1.1.8.9). It isn't supported yet: step 4 stops on it, and `OKL_FORCE=1` does not skip that. To see yours: `get_sn_mac.sh structure_version` (0 is fine) |
 | Creality firmware **1.1.7.0** | Other versions may work; the installer tells you which you have |
 | The printer on your network (Wi-Fi or cable) | and a Windows PC or Mac on the same network |
 | About 15 minutes | and no print running |

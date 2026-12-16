@@ -14,7 +14,8 @@
 # Environment: OKL_REF=<tag or branch> to install something other than the
 # latest release, OKL_FORCE=1 to install on a model other than the K2 / K2
 # Combo (F021) or the K2 Plus (F008; docs/K2-PLUS-BETA.md is its first-run
-# guide), at your own risk, OKL_EXTRUDER=stock|dxc2 to answer the
+# guide), at your own risk (it never allows a K2 without the bottom bed
+# sensor, structure_version 1), OKL_EXTRUDER=stock|dxc2 to answer the
 # extruder question in advance, OKL_CFS=yes|no to fix whether a CFS is used
 # (default: found automatically at each start).
 set -eu
@@ -102,7 +103,25 @@ fi
 echo "    model: ${MODEL:-unknown}   Creality firmware: $FW   installed K2 OpenKlipper: $SHOW_INSTALLED"
 STAGE_CFG=mainline_stage2.cfg
 case "$MODEL" in
-    F021) ;;
+    F021)
+        # The K2 version with structure_version 1 has no bottom bed sensor
+        # (Creality's config folder F021_CR0CN200400C10_1 turns z_align off).
+        # START_PRINT, filament loading and the calibrations run
+        # KZ_ALIGN_BOTTOM, which lowers the bed until that sensor triggers or
+        # 60 s have passed. OKL_FORCE is for untested models and does not skip
+        # this: here a part the config depends on is known to be missing.
+        STRUCT=$(get_sn_mac.sh structure_version 2>/dev/null || true)
+        echo "    K2 structure_version: ${STRUCT:-unknown}"
+        if [ "$STRUCT" = 1 ]; then
+            echo "    This K2 version has no bottom bed sensor. K2 OpenKlipper lowers the bed to"
+            echo "    that sensor when a print starts: without it, the bed could keep driving"
+            echo "    down against the bottom of the printer."
+            if [ -f "$FLAGS/boot-mainline" ]; then
+                echo "    K2 OpenKlipper is already running here: don't print with it. Back to stock:"
+                echo "      sh $BUILD/uninstall.sh"
+            fi
+            die "this K2 version (structure_version 1) has no bottom bed sensor and isn't supported yet. Nothing was changed. OKL_FORCE=1 does not skip this check"
+        fi ;;
     F008)
         # K2 Plus: its own config, only on the board layout it was written
         # for (stock config dir F008_CR0CN240319C13 = structure_version 0)
