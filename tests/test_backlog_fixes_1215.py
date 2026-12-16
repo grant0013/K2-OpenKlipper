@@ -342,8 +342,7 @@ class MacroTest(unittest.TestCase):
             self.assertLess(out.index('TURN_OFF_HEATERS'),
                             out.index('M140 S90.0'), cfg)
             self.assertIn('SET_IDLE_TIMEOUT TIMEOUT=1020', out)
-            self.assertIn('UPDATE_DELAYED_GCODE ID=_END_HOLD_OFF '
-                          'DURATION=900', out)
+            self.assertIn('_END_HOLD_BEGIN S=900', out)
             self.assertIn('_CHAMBER_VENT', out)
             self.assertIn('SET_GCODE_VARIABLE MACRO=_END_HOLD '
                           'VARIABLE=saved_idle VALUE=600.0', out)
@@ -362,11 +361,13 @@ class MacroTest(unittest.TestCase):
             for out in (self.end_print(cfg, state='cancelled'),
                         self.end_print(cfg, hold=0)):
                 self.assertNotIn('M140 S90.0', out, cfg)
-                self.assertFalse([l for l in out if '_END_HOLD_OFF' in l])
+                self.assertFalse([l for l in out if '_END_HOLD_BEGIN' in l])
 
-    def hold_end(self, cfg, bed=90., held_chamber=0., **kw):
+    def hold_end(self, cfg, bed=90., held_chamber=0., ends=1000., **kw):
         p = self.printer(cfg, bed_target=bed, **kw)
+        p['heater_bed']['temperature'] = 89.94
         p['gcode_macro _END_HOLD'].update(
+            ends=ends,
             saved_idle=1800., held_bed=90., held_chamber=held_chamber)
         return self.render(cfg, 'gcode_macro _END_HOLD', p)
 
@@ -380,18 +381,18 @@ class MacroTest(unittest.TestCase):
         for cfg in CONFIGS:
             out = self.hold_end(cfg)
             self.assertIn('M140 S0', out)
-            self.assertIn('SET_IDLE_TIMEOUT TIMEOUT=1800.0', out)
+            self.assertIn('_END_HOLD_CLEAR', out)
             # a new print started meanwhile: heaters left alone
             out = self.hold_end(cfg, state='printing')
             self.assertNotIn('M140 S0', out)
-            self.assertIn('SET_IDLE_TIMEOUT TIMEOUT=1800.0', out)
+            self.assertIn('_END_HOLD_CLEAR', out)
 
     def test_hold_end_leaves_a_new_bed_temperature_alone(self):
         for cfg in CONFIGS:
             out = self.hold_end(cfg, bed=60.)
             self.assertNotIn('M140 S0', out)
             self.assertNotIn('CHAMBER_HEAT TARGET=0', out)
-            self.assertIn('SET_IDLE_TIMEOUT TIMEOUT=1800.0', out)
+            self.assertIn('_END_HOLD_CLEAR', out)
 
     def test_hold_end_and_the_chamber_heater(self):
         cfg = 'mainline_stage2_k2plus.cfg'
@@ -405,6 +406,55 @@ class MacroTest(unittest.TestCase):
                                             held_chamber=55.))
         self.assertNotIn(off, self.hold_end(cfg, chamber=45.,
                                             held_chamber=55.))
+
+    def test_hold_counts_down_once_a_minute(self):
+        for cfg in CONFIGS:
+            self.assertEqual(self.hold_end(cfg, ends=1840.), [
+                'RESPOND MSG="Reprint hold: 14 min left, bed 89.9C '
+                '(target 90C)"',
+                'UPDATE_DELAYED_GCODE ID=_END_HOLD_OFF DURATION=60'])
+            # the last part of a minute
+            out = self.hold_end(cfg, ends=1025.)
+            self.assertIn('1 min left', out[0])
+            self.assertIn('DURATION=25.0', out[1])
+            # the bed was set to something else: quiet, hold still running
+            self.assertEqual(self.hold_end(cfg, ends=1840., bed=60.), [
+                'UPDATE_DELAYED_GCODE ID=_END_HOLD_OFF DURATION=60'])
+
+    def test_a_new_print_ends_the_hold_at_the_next_check(self):
+        for cfg in CONFIGS:
+            for state in ('printing', 'paused'):
+                self.assertEqual(self.hold_end(cfg, ends=1840., state=state),
+                                 ['_END_HOLD_CLEAR'])
+
+    def test_a_cancelled_hold_does_nothing_when_its_timer_was_waiting(self):
+        for cfg in CONFIGS:
+            self.assertEqual(self.hold_end(cfg, ends=0.), [])
+
+    def test_end_hold_cancel(self):
+        for cfg in CONFIGS:
+            p = self.printer(cfg, bed_target=90.)
+            self.assertEqual(
+                self.render(cfg, 'gcode_macro END_HOLD_CANCEL', p), [])
+            p['gcode_macro _END_HOLD'].update(ends=1500., saved_idle=600.)
+            out = self.render(cfg, 'gcode_macro END_HOLD_CANCEL', p)
+            self.assertEqual(out[0], '_END_HOLD_CLEAR')
+            self.assertEqual(
+                self.render(cfg, 'gcode_macro _END_HOLD_CLEAR', p), [
+                    'UPDATE_DELAYED_GCODE ID=_END_HOLD_OFF DURATION=0',
+                    'SET_GCODE_VARIABLE MACRO=_END_HOLD VARIABLE=ends VALUE=0',
+                    'SET_IDLE_TIMEOUT TIMEOUT=600.0',
+                    'SET_GCODE_VARIABLE MACRO=_END_HOLD '
+                    'VARIABLE=saved_idle VALUE=0'])
+
+    def test_hold_begin(self):
+        for cfg in CONFIGS:
+            self.assertEqual(
+                self.render(cfg, 'gcode_macro _END_HOLD_BEGIN',
+                            self.printer(cfg), s=900), [
+                    'SET_GCODE_VARIABLE MACRO=_END_HOLD VARIABLE=ends '
+                    'VALUE=1900.0',
+                    'UPDATE_DELAYED_GCODE ID=_END_HOLD_OFF DURATION=60'])
 
     # #15: the Z comp console line
     def z_comp(self, **sp):

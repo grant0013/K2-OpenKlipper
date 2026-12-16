@@ -65,12 +65,12 @@ def make(answer, remote="root@hi"):
 
 class HelpersTest(unittest.TestCase):
     def test_ssh_argv_is_batch_mode_with_key(self):
-        argv = hpc.ssh_argv("root@192.168.3.96", "true", "~/.ssh/k")
+        argv = hpc.ssh_argv("root@192.0.2.10", "true", "~/.ssh/k")
         self.assertEqual(argv[0], "ssh")
         self.assertIn("BatchMode=yes", argv)
         self.assertEqual(argv[argv.index("-i") + 1],
                          os.path.expanduser("~/.ssh/k"))
-        self.assertEqual(argv[-2:], ["root@192.168.3.96", "true"])
+        self.assertEqual(argv[-2:], ["root@192.0.2.10", "true"])
 
     def test_remote_command_quotes_material_with_space(self):
         cmd = hpc.remote_compute_command(hpc.PA_COMPUTE, hpc.PA_CONFIG,

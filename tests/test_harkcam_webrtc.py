@@ -121,17 +121,17 @@ class SdpTest(unittest.TestCase):
         mdns = ("candidate:842163049 1 udp 1677729535 "
                 "0a1b2c3d-1111-2222-3333-444455556666.local 54321 typ host "
                 "generation 0")
-        self.assertEqual(hc.fix_candidate(mdns, "192.168.3.98"),
+        self.assertEqual(hc.fix_candidate(mdns, "192.0.2.20"),
                          "a=candidate:842163049 1 udp 1677729535 "
-                         "192.168.3.98 54321 typ host generation 0")
+                         "192.0.2.20 54321 typ host generation 0")
         self.assertIsNone(hc.fix_candidate(mdns, None))
         self.assertIsNone(hc.fix_candidate(mdns, "fe80::1"))
         self.assertEqual(hc.fix_candidate(
-            "a=candidate:1 1 UDP 2122260223 192.168.3.98 50000 typ host",
-            None), "a=candidate:1 1 UDP 2122260223 192.168.3.98 50000 "
+            "a=candidate:1 1 UDP 2122260223 192.0.2.20 50000 typ host",
+            None), "a=candidate:1 1 UDP 2122260223 192.0.2.20 50000 "
                    "typ host")
         self.assertIsNone(hc.fix_candidate(
-            "candidate:2 1 tcp 1518280447 192.168.3.98 9 typ host "
+            "candidate:2 1 tcp 1518280447 192.0.2.20 9 typ host "
             "tcptype active", None))
         self.assertIsNone(hc.fix_candidate(
             "candidate:3 1 udp 2122262783 fd00::5 50001 typ host", None))
@@ -142,11 +142,11 @@ class SdpTest(unittest.TestCase):
             "candidate:9 1 udp 1677729535 abcd.local 51000 typ host",
             "candidate:9 1 udp 1677729535 abcd.local 51000 typ host",
             "candidate:8 1 udp 1677729535 81.2.3.4 51001 typ srflx raddr "
-            "0.0.0.0 rport 0"], "192.168.3.98")
+            "0.0.0.0 rport 0"], "192.0.2.20")
         video = sections(sdp)[0]
         cands = [l for l in video if l.startswith("a=candidate")]
         self.assertEqual(cands, [
-            "a=candidate:9 1 udp 1677729535 192.168.3.98 51000 typ host",
+            "a=candidate:9 1 udp 1677729535 192.0.2.20 51000 typ host",
             "a=candidate:8 1 udp 1677729535 81.2.3.4 51001 typ srflx raddr "
             "0.0.0.0 rport 0"])
         self.assertEqual(video[-1], "a=end-of-candidates")

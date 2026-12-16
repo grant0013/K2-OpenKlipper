@@ -10,7 +10,8 @@
 # in flow, gaps disappear first, then the surface starts to ridge and the
 # edges bulge). Save it to the slot, which Orca reads back for that slot:
 #   CFS_SLOT_SET SLOT=C FLOW=0.97
-# For a finer pick, run again with --base <best> --step 0.01.
+# For a finer pick, run again with --base <best> --step 0.01. Run away from
+# the K2 it needs --moonraker http://<address>:7126 to read the slot.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import argparse, json, math, urllib.request
@@ -114,10 +115,9 @@ def label(g, x0, y0, text, e_per_mm):
         x += DW + 1.6
 
 
-def slot_temps(slot):
+def slot_temps(slot, moonraker):
     try:
-        url = ("http://192.168.3.64:7126/server/files/config/"
-               "hark_cfs_slots.json")
+        url = moonraker + "/server/files/config/hark_cfs_slots.json"
         rec = json.load(urllib.request.urlopen(url, timeout=5))
         rec = rec['slots'][slot]
         return (rec['nozzle_temp'], rec['nozzle_first'], rec['bed_temp'],
@@ -129,6 +129,8 @@ def slot_temps(slot):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--slot', default='C')
+    ap.add_argument('--moonraker', default='http://127.0.0.1:7126',
+                    help="the K2's Moonraker, for the slot's filament")
     ap.add_argument('--base', type=float)
     ap.add_argument('--step', type=float, default=0.02)
     ap.add_argument('--temp', type=int)
@@ -136,7 +138,7 @@ def main():
     ap.add_argument('-o')
     a = ap.parse_args()
     slot = a.slot.upper()
-    rec = slot_temps(slot)
+    rec = slot_temps(slot, a.moonraker)
     temp = a.temp or (rec[0] if rec else 220)
     bed = a.bed or (rec[2] if rec else 55)
     base = a.base or (rec[3] if rec and rec[3] else 0.95)

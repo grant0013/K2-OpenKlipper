@@ -107,6 +107,31 @@ Host side (Debian/Ubuntu; replace `USER` in the files):
 6. `systemctl enable --now moonraker-k2 klipper-k2`, plug in the cable, reboot
    the K2, and check that the K2 comes back by itself.
 
+## A Raspberry Pi inside the K2
+
+@ANDROID2468 fitted a Raspberry Pi 4 inside the K2's base as the host
+([issue #33](https://github.com/grant0013/K2-OpenKlipper/issues/33), with
+photos). It sits in a printed case beside the K2's 24 V power supply, a
+step-down (buck) converter makes its 5 V from that supply, and the Ethernet
+cable goes out through the hole in the base. The maintainer has not built this.
+
+**The K2's power supply has live mains on its terminals. Unplug the printer at
+the wall before you open the base, and don't work in there unless you are used
+to mains wiring.**
+
+- **Converter:** the Pi 4's own supply is rated 5.1 V at 3 A, so pick a
+  converter that can give more than 3 A continuously. The one in issue #33 is
+  rated 3 A at most (4-40 V in, 1.25-37 V out). Set its output to 5.1 V with a
+  meter **before** you connect the Pi: too high a voltage destroys it.
+- **Check the power** after a long print with `vcgencmd get_throttled`.
+  `throttled=0x0` means the Pi has not seen low voltage since it started.
+- **Shut the Pi down** (`sudo poweroff`) before you switch the printer off.
+  They now share one switch, and cutting the power can corrupt the SD card.
+- Keep the Pi, the converter and their wires clear of the belts, the fans and
+  the mains terminals.
+
+The USB cable and the software are the same as above.
+
 ## Updating a host
 
 Moonraker's Update Manager installs new releases on the host. Add to the K2

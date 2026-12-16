@@ -35,7 +35,7 @@
 # capture is binned here, the CSV is copied to the Hi's /tmp and pa_compute
 # runs there over SSH (key login, no password):
 #   [hi_pa_compute]
-#   remote_host: root@192.168.3.96
+#   remote_host: root@192.0.2.10
 #   ssh_key: ~/.ssh/id_hi_hostlink
 # pa_compute answers -1 when it cannot find a PA in the trace; that is
 # reported as a failure, not turned into a PA.
