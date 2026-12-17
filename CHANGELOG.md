@@ -16,7 +16,8 @@
   also puts the idle timeout back, and does nothing when no hold is running.
 - **The reprint hold counts down in the console**, once a minute:
   `Reprint hold: 14 min left, bed 89.9C (target 90C)`. A hold now also ends
-  within a minute of a new print starting.
+  within a minute of a new print starting, and says so:
+  `Reprint hold ended: a new print started` (thanks @mylife4aiurr, #40).
 - **Docs: a Raspberry Pi inside the K2** as the external host, thanks to
   @ANDROID2468 (#33). docs/EXTERNAL-HOST.md.
 - `pa_pattern.py` and `flow_pads.py` take `--moonraker` for the K2's address

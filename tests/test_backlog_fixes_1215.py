@@ -425,7 +425,8 @@ class MacroTest(unittest.TestCase):
         for cfg in CONFIGS:
             for state in ('printing', 'paused'):
                 self.assertEqual(self.hold_end(cfg, ends=1840., state=state),
-                                 ['_END_HOLD_CLEAR'])
+                                 ['RESPOND MSG="Reprint hold ended: a new '
+                                  'print started"', '_END_HOLD_CLEAR'])
 
     def test_a_cancelled_hold_does_nothing_when_its_timer_was_waiting(self):
         for cfg in CONFIGS:
