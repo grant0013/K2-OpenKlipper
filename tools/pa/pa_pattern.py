@@ -11,6 +11,8 @@
 # much leaves a gap or rounded corner. Pick the sharpest, even-width tip and
 # compare it with the slot's value; save another with
 #   CFS_SLOT_SET SLOT=C PA=0.05
+# Run away from the K2 it needs --moonraker http://<address>:7126 to read
+# the slot.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import argparse, json, math, urllib.request
@@ -67,10 +69,9 @@ class Gcode:
         self.pos = (x, y)
 
 
-def slot_record(slot):
+def slot_record(slot, moonraker):
     try:
-        url = ("http://192.168.3.64:7126/server/files/config/"
-               "hark_cfs_slots.json")
+        url = moonraker + "/server/files/config/hark_cfs_slots.json"
         return json.load(urllib.request.urlopen(url, timeout=5))[
             'slots'][slot]
     except Exception:
@@ -80,6 +81,8 @@ def slot_record(slot):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--slot', default='C')
+    ap.add_argument('--moonraker', default='http://127.0.0.1:7126',
+                    help="the K2's Moonraker, for the slot's filament")
     ap.add_argument('--start', type=float)
     ap.add_argument('--step', type=float, default=0.006)
     ap.add_argument('--count', type=int, default=11)
@@ -88,7 +91,7 @@ def main():
     ap.add_argument('-o')
     a = ap.parse_args()
     slot = a.slot.upper()
-    rec = slot_record(slot)
+    rec = slot_record(slot, a.moonraker)
     temp = rec.get('nozzle_temp') or 220
     bed = rec.get('bed_temp') or 55
     centre = rec.get('pressure_advance') or 0.05
