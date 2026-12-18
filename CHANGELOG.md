@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Fan commands no longer hold up a print on the K2's own computer.** Every
+  `M106` reads the slot list, and Klipper copied the whole filament library
+  (over 300 filaments) each time: about a quarter of a second, twice for some
+  setups. A print with many fan changes could run out of queued moves and
+  stop with "Stepper too far in past". The library is now shared, not copied
+  (0.24 s down to 0.003 s on a K2).
+- **The installer and updater work with the USB drive unplugged.** With "USB
+  drive" chosen for storage and no drive in, the install stopped half way
+  ("can't create directory .../logs"). It now uses the printer's own memory
+  until the drive is back.
 - **Files print as sliced again** (#43, thanks @mylife4aiurr). v0.4.26-alpha.1
   let the loaded slot's filament record replace the slicer's bed and nozzle
   temperatures and cap its part fan. That is now off unless you turn it on.

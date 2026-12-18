@@ -400,12 +400,18 @@ chmod 755 "$BUILD/switch-to-mainline.sh" "$BUILD/switch-to-stock.sh" "$BUILD/ins
     "$BUILD/system/moonraker-mainline.init" "$BUILD/uninstall.sh" 2>/dev/null || true
 python3 -m py_compile "$BUILD/system/moonraker-compat/update_manager.py"
 
-mkdir -p "$CONF" "$PDATA/logs" "$FLAGS"
+mkdir -p "$CONF" "$FLAGS"
 # Share the stock G-code library. This must exist before Moonraker first
 # starts, or Moonraker creates an empty gcodes folder of its own.
 if [ -d "$PDATA/gcodes" ] && [ ! -L "$PDATA/gcodes" ] && [ -z "$(ls -A "$PDATA/gcodes")" ]; then
     rmdir "$PDATA/gcodes"
 fi
+# With "USB drive" chosen for storage, gcodes and logs are links to the drive.
+# When it is unplugged they point nowhere, and making the logs folder or the
+# gcodes link stopped the install half way (2026-12-18). Point them at the
+# drive or the printer's own memory first, as every start does.
+sh "$BUILD/system/storage-links.sh" >/dev/null || true
+mkdir -p "$PDATA/logs"
 [ -e "$PDATA/gcodes" ] || ln -s /mnt/UDISK/printer_data/gcodes "$PDATA/gcodes"
 cp -a "$BUILD/system/mainsail" /mnt/UDISK/mainsail-mainline
 [ -f "$CONF/moonraker.conf" ] || cp "$BUILD/system/moonraker-mainline.conf" "$CONF/moonraker.conf"

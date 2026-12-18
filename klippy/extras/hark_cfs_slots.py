@@ -170,6 +170,16 @@ def _cast(cast, value):
         return 0
 
 
+class SharedList(list):
+    """A list macros may read but not change. Klipper deep-copies the whole
+    status of an object each time a macro names it; the filament library
+    (about 250 KB) took 0.24 s per copy on the K2's own computer, twice for
+    every M106, and the print ran out of queued moves ("Stepper too far in
+    past", 2026-12-17). get_status makes a new one each time, so a change is
+    still seen by subscribers."""
+    def __deepcopy__(self, memo):
+        return self
+
 class HarkCfsSlots:
     def __init__(self, config):
         self.printer = config.get_printer()
@@ -352,8 +362,9 @@ class HarkCfsSlots:
         # 'materials' list is therefore sent once.
         tools = self.tool_slots(eventtime)
         return {'slots': {k: dict(v) for k, v in self.slots.items()},
-                'library': [dict(f) for f in self.library.values()],
-                'revision': self.revision, 'materials': self.materials,
+                'library': SharedList(dict(f) for f in self.library.values()),
+                'revision': self.revision,
+                'materials': SharedList(self.materials),
                 'reel_flow': self.reel_flow,
                 'reel_flow_print': self.reel_flow_print,
                 'flow_applied': dict(self.flow_applied)
