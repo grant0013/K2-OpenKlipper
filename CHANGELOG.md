@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A temperature reading out of range now stops the printer.** Creality's
+  board firmware reports it ("ADC out of range": a broken or shorted sensor,
+  or a heater past its `max_temp`) but keeps running, where normal Klipper
+  boards shut down. Klipper here only logged the message, which left the
+  slower "not heating at expected rate" check. It now shuts down and sends
+  that board an emergency stop, which turns its heaters off. Found by
+  Jacob10383. The message is in Creality's K2 Plus and K2 Pro board files;
+  not tried on a printer with a faulty sensor.
 - **The installer and updater refuse a K2 without the bottom bed sensor**
   (model F021 with `structure_version` 1). Creality's firmware 1.1.8.9 added
   a config for this K2 version with that sensor switched off.
