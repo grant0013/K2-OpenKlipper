@@ -828,6 +828,23 @@ class MCUConnectHelper:
             "MCU shutdown", {"reason": msg, "mcu": self._name,
                              "event_type": event_type,
                              "shutdown_clock": shutdown_clock})
+    def _handle_fakeshutdown(self, params):
+        # Creality's K2 board firmware reports a temperature reading out of
+        # range with this message and keeps running, heaters included. Shut
+        # down for real.
+        # _handle_shutdown marks this mcu as already stopped, so the normal
+        # shutdown event would skip it: send it the emergency stop as well.
+        # Found by Jacob10383 (kalico commit 475a2b1d).
+        if self._is_shutdown:
+            return
+        reason = params['static_string_id']
+        if "ADC out of range" in reason:
+            # Some boards say "mcu0 ADC out of range". The error text that
+            # names the heater is looked up by the exact upstream message.
+            reason = "ADC out of range"
+        self._handle_shutdown(dict(params, static_string_id=reason))
+        self._reactor.register_async_callback(
+            (lambda e: self._shutdown(force=True)))
     def _handle_starting(self, params):
         if not self._is_shutdown:
             self._printer.invoke_async_shutdown("MCU '%s' spontaneous restart"
@@ -884,6 +901,8 @@ class MCUConnectHelper:
         self._emergency_stop_cmd = self._mcu.lookup_command("emergency_stop")
         self._serial.register_response(self._handle_shutdown, 'shutdown')
         self._serial.register_response(self._handle_shutdown, 'is_shutdown')
+        self._serial.register_response(self._handle_fakeshutdown,
+                                       'fakeshutdown')
         self._serial.register_response(self._handle_starting, 'starting')
     def _analyze_shutdown(self, msg, details):
         if self._mcu.is_fileoutput():
