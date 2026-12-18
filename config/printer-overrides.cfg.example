@@ -93,6 +93,17 @@
 #   [gcode_macro START_PRINT]
 #   variable_purge_style: 'kamp'
 #
+# Use the loaded slot's saved temperatures and fan limit instead of the
+# slicer's (off as shipped: files print as sliced):
+#
+#   [gcode_macro _FILAMENT_PROFILE]
+#   variable_enabled: 1
+#
+# No chamber warm-up wait before ASA, ABS and PC prints (K2):
+#
+#   [gcode_macro _FILAMENT_PROFILE]
+#   variable_chamber_warmup: 0
+#
 # Unload into the chute when a print ends (CFS only):
 #
 #   [k2_cfs]

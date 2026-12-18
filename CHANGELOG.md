@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Files print as sliced again** (#43, thanks @mylife4aiurr). v0.4.26-alpha.1
+  let the loaded slot's filament record replace the slicer's bed and nozzle
+  temperatures and cap its part fan. That is now off unless you turn it on.
+  If you want it, put this in printer-overrides.cfg:
+  ```
+  [gcode_macro _FILAMENT_PROFILE]
+  variable_enabled: 1
+  ```
+  With it on, `START_PRINT` now also warns in a box on the touchscreen when
+  the record's bed or first-layer nozzle temperature is not the file's.
+- **The chamber warm-up for ASA, ABS and PC has its own switch**
+  (`_FILAMENT_PROFILE variable_chamber_warmup`, on as shipped). It no longer
+  depends on `variable_enabled`: if you had set that to 0, the K2 now waits
+  for a warm chamber again unless you set `variable_chamber_warmup: 0` too.
+  The K2 Plus still waits for nothing by default.
 - **A temperature reading out of range now stops the printer.** Creality's
   board firmware reports it ("ADC out of range": a broken or shorted sensor,
   or a heater past its `max_temp`) but keeps running, where normal Klipper

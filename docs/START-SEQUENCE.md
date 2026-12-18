@@ -41,6 +41,20 @@ measurement and no ooze on the measured bed.
    0.017316 + 5.1e-6 x (print temp - 140)^2, 0.050 mm at 220 C) plus your
    `variable_z_offset` (Creality's direction: negative = closer).
 
+### Whose temperatures a print uses
+
+The file's, as you sliced it. To use the loaded slot's filament record
+instead (bed and nozzle temperatures, and a limit on the part fan), set
+`variable_enabled: 1` under `[gcode_macro _FILAMENT_PROFILE]` in
+`printer-overrides.cfg`. `START_PRINT` then reports both values, and shows a
+box on the touchscreen when the record's bed or first-layer nozzle
+temperature is not the file's. A 0 in the record keeps the file's value.
+
+On the K2, ASA, ABS and PC prints wait between steps 5 and 6 for the chamber
+to warm up, for up to 15 minutes. That does not depend on the setting above:
+`variable_chamber_warmup: 0` in the same section turns it off. The K2 Plus
+does not wait unless you fill in `variable_chamber_soak`.
+
 ### Opt-in variables (default off, test before switching on)
 
 Set them in `printer-overrides.cfg` under `[gcode_macro START_PRINT]`.

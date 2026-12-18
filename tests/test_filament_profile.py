@@ -1,8 +1,13 @@
-"""K2 filament profiles: the loaded slot's record overrides the file's
-temperatures and part fan, and the K2 warms its chamber for ASA/ABS/PC."""
+"""K2 filament profiles: files print as sliced unless the user lets the
+loaded slot's record override the temperatures and part fan, and the K2
+warms its chamber for ASA/ABS/PC either way."""
+import ast
 import pathlib
 import re
+import shlex
 import unittest
+
+import jinja2
 
 ROOT = pathlib.Path(__file__).parents[1]
 CFGS = ("mainline_stage2.cfg", "mainline_stage2_k2plus.cfg")
@@ -14,6 +19,128 @@ def section(cfg, name):
                   re.M | re.S)
     assert m, "%s missing from %s" % (name, cfg)
     return m.group(1)
+
+
+def shipped(cfg):
+    """The _FILAMENT_PROFILE variables as Klipper reads them."""
+    return {m[1]: ast.literal_eval(m[2]) for m in re.finditer(
+        r"^variable_(\w+): (.*)$",
+        section(cfg, "gcode_macro _FILAMENT_PROFILE"), re.M)}
+
+
+def render(text, **values):
+    # Klipper's template environment: single-brace expressions
+    env = jinja2.Environment('{%', '%}', '{', '}')
+    text = "\n".join(l.strip() for l in text.splitlines())
+    out = env.from_string(text).render(**values)
+    return [l.strip() for l in out.splitlines()
+            if l.strip() and not l.strip().startswith('#')]
+
+
+def start_print(cfg, begin, end):
+    body = section(cfg, "gcode_macro START_PRINT")
+    return body[body.index(begin):body.index(end)]
+
+
+class Slots:
+    def __init__(self, **slots):
+        self.slots = slots
+
+
+ABS = {"name": "eSUN ABS+HS", "type": "ABS", "loaded": True,
+       "bed_temp": 100, "nozzle_temp": 260, "nozzle_first": 0, "fan_max": 60}
+
+
+def profile(cfg, rec=ABS, bed=95., nozzle=260., **changes):
+    """START_PRINT's filament record part: the lines it runs, and the bed
+    and nozzle temperatures the rest of START_PRINT goes on with."""
+    out = render(
+        start_print(cfg, "# K2 filament profiles (_FILAMENT_PROFILE)",
+                    "# Soft filaments (_SOFT_FILAMENT)")
+        + "\nUSED {bed_temp|int} {extruder_temp|int}",
+        printer={"gcode_macro _FILAMENT_PROFILE": dict(shipped(cfg),
+                                                       **changes)},
+        hs=Slots(E=rec), slot="E", tool=0, bed_temp=bed,
+        extruder_temp=nozzle)
+    return out[:-1], out[-1]
+
+
+def warm_up(cfg, material="ABS", **changes):
+    kp = dict(shipped(cfg), **changes)
+    return render(
+        start_print(cfg, "# Chamber warm-up for warping materials",
+                    "_CHAMBER_SOAK_END")
+        + "_CHAMBER_SOAK_END\n{% endif %}",
+        kp=kp, material=material,
+        printer={"temperature_sensor chamber_temperature":
+                 {"temperature": 30.}})
+
+
+class AsSliced(unittest.TestCase):
+    """GitHub #43"""
+    def test_shipped_settings_print_the_file_as_sliced(self):
+        for cfg in CFGS:
+            lines, used = profile(cfg)
+            self.assertEqual(used, "USED 95 260")
+            self.assertFalse([l for l in lines if l.startswith("RESPOND")])
+            # Nothing is kept for the file's own M140/M104/M106 either
+            for name in ("bed", "first", "nozzle"):
+                self.assertIn("SET_GCODE_VARIABLE MACRO=_FILAMENT_PROFILE "
+                              "VARIABLE=%s VALUE=0.0" % name, lines)
+            self.assertIn("SET_GCODE_VARIABLE MACRO=_FILAMENT_PROFILE "
+                          "VARIABLE=fan_max VALUE=0", lines)
+
+    def test_turned_on_the_record_wins_and_the_screen_is_told(self):
+        for cfg in CFGS:
+            lines, used = profile(cfg, enabled=1)
+            self.assertEqual(used, "USED 100 260")
+            warned = [shlex.split(l) for l in lines if "TYPE=error" in l]
+            self.assertEqual(warned, [[
+                "RESPOND", "TYPE=error", "MSG=Not printing as sliced: slot "
+                "E's saved settings give bed 100C (file 95C)"]])
+
+    def test_both_temperatures_are_named(self):
+        for cfg in CFGS:
+            lines, used = profile(cfg, dict(ABS, nozzle_first=265), 95., 250.,
+                                  enabled=1)
+            self.assertEqual(used, "USED 100 265")
+            self.assertIn("give bed 100C (file 95C), nozzle 265C (file 250C)",
+                          [l for l in lines if "TYPE=error" in l][0])
+
+    def test_no_warning_when_record_and_file_agree(self):
+        for cfg in CFGS:
+            for rec in (dict(ABS, bed_temp=95),
+                        dict(ABS, bed_temp=0, nozzle_temp=0, fan_max=0)):
+                lines, used = profile(cfg, rec, enabled=1)
+                self.assertEqual(used, "USED 95 260")
+                self.assertFalse([l for l in lines if "TYPE=error" in l])
+
+    def test_chamber_warm_up_has_its_own_switch(self):
+        k2, plus = CFGS
+        for enabled in (0, 1):
+            self.assertIn("_CHAMBER_SOAK_STEP", warm_up(k2, enabled=enabled))
+            self.assertEqual(
+                warm_up(k2, enabled=enabled, chamber_warmup=0), [])
+        self.assertEqual(warm_up(k2, "PLA"), [])
+        self.assertEqual(warm_up(plus), [])
+        self.assertIn("_CHAMBER_SOAK_STEP",
+                      warm_up(plus, chamber_soak={"ABS": 50}))
+
+    def test_status_command_says_what_is_on(self):
+        def status(cfg, **changes):
+            body = section(cfg, "gcode_macro _FILAMENT_PROFILE")
+            return " ".join(render(
+                body.split("gcode:\n", 1)[1],
+                printer={"gcode_macro _FILAMENT_PROFILE":
+                         dict(shipped(cfg), **changes)}))
+        k2, plus = CFGS
+        self.assertIn("off, files print as sliced", status(k2))
+        self.assertIn("Chamber warm-up on", status(k2))
+        self.assertIn("Chamber warm-up off", status(k2, chamber_warmup=0))
+        self.assertIn("Chamber warm-up off", status(plus))
+        self.assertIn("starts with the next print", status(k2, enabled=1))
+        self.assertIn("K2 profile in use: bed 100",
+                      status(k2, enabled=1, active=1, bed=100.))
 
 
 class FilamentProfile(unittest.TestCase):
