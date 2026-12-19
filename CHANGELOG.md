@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Cleaner corners: pressure advance smoothing is back to Creality's 0.038.**
+  We shipped 0.06, which spreads the correction over more time than a fast
+  corner takes, so PETG corners bulged even with the right pressure advance.
+  Printed on one K2 with one PETG so far; the K2 Plus gets the same value,
+  which is also Creality's, but it has not been printed there. **If you tuned
+  pressure advance on an earlier version, check it again**: the best number
+  can change. To keep the old smoothing, put this in printer-overrides.cfg:
+  ```
+  [extruder]
+  pressure_advance_smooth_time: 0.06
+  ```
 - **The cutter calibration works, and gives the same depth as Creality's.**
   `CFS_CUTTER_CALIBRATE METHOD=STALL CONFIRM=1` never felt the cutter's end
   stop: it read the motors' status, but the motor only reports this as a short
