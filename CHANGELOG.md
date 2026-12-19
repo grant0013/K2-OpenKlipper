@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A CFS cutter knife stuck in the filament frees itself.** When the knife
+  sensor still reads pressed after a cut, the change used to stop with
+  "cutter did not return after ram/release". Now the filament is moved back
+  and forth by 0.5 to 2 mm until the knife springs back, then cut once more
+  0.8 mm deeper. If it sticks twice, or will not come free, the change stops
+  as before with the filament still loaded: check the blade. Set
+  `knife_free_distance: 0` under `[k2_cfs]` to switch it off. Toolheads whose
+  knife sensor never changes (Phaetus DXC2) are not affected.
 - **Fan commands no longer hold up a print on the K2's own computer.** Every
   `M106` reads the slot list, and Klipper copied the whole filament library
   (over 300 filaments) each time: about a quarter of a second, twice for some

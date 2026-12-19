@@ -417,6 +417,22 @@ print:
   pushes to X-11. Stock firmware only uses it as a knife-at-rest check before
   and after the cut; stock's `cut_pos_x` comes from a closed-loop motor check
   (`MOTOR_CHECK_CUT_POS`), not this sensor.
+- **Stuck knife.** On the stock K2 extruder the knife sensor works: it trips
+  at about X-5.04 and reads returned again once the lever is let go. On
+  19 Dec, with a knife from a Phaetus DXC2 in the stock extruder, the first
+  cut into freshly loaded PETG left the knife stuck in the filament both
+  times (X-7.2, then X-8.0), the sensor still pressed long after the head had
+  backed off. What freed it both times: nozzle hot, filament 0.5 mm forward,
+  0.5 mm back. The cut after that, at X-8.0, was clean both times.
+  `CFS_CUT_UNLOAD` now does this by itself: it moves the filament back and
+  forth in 0.5 mm steps up to `knife_free_distance` (2 mm, 0 = off), looking
+  at the sensor after every move, then cuts once more `knife_free_depth`
+  (0.8 mm) deeper, never past `cut_recovery_min_x`. A knife already stuck
+  from an earlier try, or from before a restart, is freed first and then cuts
+  at the normal depth. If the knife sticks twice, or will not come free, the
+  change stops with the filament still loaded. The `k2_cfs` status fields
+  `knife_stuck` and `knife_freed` count it since the restart. A toolhead whose
+  sensor never changes (DXC2) always reads returned, so nothing changes there.
 - **Temperature wait.** The tool change waited with `M109`, which holds until
   the PID settles within 1 °C: up to 106 s at an unchanged temperature. It now
   waits until the nozzle is within `toolchange_temp_margin` (3 °C).

@@ -479,6 +479,17 @@ class K2CFS:
             'cut_recovery_min_x', -9.5, minval=-10., maxval=-5.)
         self.cut_recovery_purge_length = config.getfloat(
             'cut_recovery_purge_length', 180., minval=140., maxval=360.)
+        # The knife can stay stuck in the filament after a cut that was too
+        # shallow (its sensor still reads pressed with the lever let go).
+        # Then: move the filament back and forth a little at a time, up to
+        # knife_free_distance, until the knife springs back, and cut again
+        # knife_free_depth deeper. Stock K2 extruder, PETG, 19 Dec 2026:
+        # stuck at X-7.2, free after E+0.5 E-0.5, clean cut at X-8.0.
+        # knife_free_distance 0 = stop the change as before.
+        self.knife_free_distance = config.getfloat(
+            'knife_free_distance', 2., minval=0., maxval=4.)
+        self.knife_free_depth = config.getfloat(
+            'knife_free_depth', .8, minval=0., maxval=1.5)
         self._last_unload_status = None
         self._cut_failure_recoverable = False
         # CFS motor speeds, 0-255 (0 = leave the box's own value). The box
@@ -2545,7 +2556,8 @@ class K2CFS:
             raise gcmd.error(
                 "CFS cut/unload requires filament at the nozzle sensor")
         self._require_hot_extruder(gcmd)
-        if self.cutter_switch_state is not True:
+        if (self.cutter_switch_state is not True
+                and not self._free_stuck_knife(gcmd)):
             raise gcmd.error(
                 "CFS cutter is not in its returned state before cutting")
 
@@ -2588,38 +2600,37 @@ class K2CFS:
                 raise RuntimeError(
                     "cutter did not report returned at staging point")
             accel_changed = True
-            self.cutter_events = []
-            self.gcode.run_script_from_command(
-                "SET_VELOCITY_LIMIT ACCEL=%.3f\n"
-                "G90\n"
-                "G1 X%.3f Y%.3f F%.3f\n"
-                "G1 X%.3f Y%.3f F%.3f\n"
-                "M400"
-                % (self.cutter_ram_accel,
-                   cut_x, self.cutter_y,
-                   self.cutter_ram_speed * 60.,
-                   self.cutter_release_x, self.cutter_y,
-                   self.cutter_release_speed * 60.))
-            reactor = self.printer.get_reactor()
-            reactor.pause(reactor.monotonic() + .2)
-            pressed = any(not st for t, st in self.cutter_events)
-            self.cutter_events = None
-            self.status['last_cut_sensor_pressed'] = pressed
-            key = 'cut_sensor_hits' if pressed else 'cut_sensor_misses'
-            self.status[key] = self.status.get(key, 0) + 1
-            if not pressed and self.status.get('cut_sensor_hits'):
-                # Only once the sensor has tripped on a cut since the
-                # restart: on a toolhead whose sensor never changes (DXC2)
-                # every cut would count as a miss
-                self._count(slot, 'cut_misses')
-            if not pressed:
-                # With the DXC2 the sensor has never changed during a cut
-                # (10-25), so this is a log line, not a warning
-                logging.info("k2_cfs: knife sensor did not change during "
-                             "the cut at X%.2f", cut_x)
+            self._ram_knife(slot, cut_x)
             if self.cutter_switch_state is not True:
-                raise RuntimeError(
-                    "cutter did not return after ram/release")
+                # Stuck in the filament: free it, then cut again deeper, a
+                # little further along (the same 2 mm retract as above)
+                if not self._free_stuck_knife(gcmd):
+                    raise RuntimeError(
+                        "cutter did not return after ram/release")
+                deeper = min(cut_x, max(cut_x - self.knife_free_depth,
+                                        self.cut_recovery_min_x))
+                gcmd.respond_info(
+                    "CFS slot %s: the knife stuck in the filament at X%.2f"
+                    " and is free again. Cutting once more at X%.2f"
+                    % (slot, cut_x, deeper))
+                self.gcode.run_script_from_command(
+                    "M83\n"
+                    "G1 E-%.3f F%.3f\n"
+                    "M400"
+                    % (self.cutter_retract_length,
+                       self.cutter_retract_speed * 60.))
+                self._ram_knife(slot, deeper)
+                if self.cutter_switch_state is not True:
+                    # Leave the knife out of the filament for whoever looks
+                    self._free_stuck_knife(gcmd)
+                    raise RuntimeError(
+                        "the knife stuck in the filament twice (X%.2f and"
+                        " X%.2f): check the blade" % (cut_x, deeper))
+                gcmd.respond_info(
+                    "CFS slot %s: the knife came back from the second cut at"
+                    " X%.2f. If this keeps happening, set cutter_cut_x to"
+                    " %.2f or check the cutter blade"
+                    % (slot, deeper, deeper))
             self.gcode.run_script_from_command(
                 "M83\n"
                 "G1 E-%.3f F%.3f\n"
@@ -2708,6 +2719,82 @@ class K2CFS:
         self.status['last_end_unload'] = "%s in %.0fs" % (slot, took)
         gcmd.respond_info("CFS end-of-print unload: slot %s cut and unloaded"
                           " in %.0fs, the path is clear" % (slot, took))
+
+    def _ram_knife(self, slot, cut_x):
+        # One cut from the staging point: ram the lever, let go, and note
+        # whether the knife sensor saw the knife move
+        self.cutter_events = []
+        try:
+            self.gcode.run_script_from_command(
+                "SET_VELOCITY_LIMIT ACCEL=%.3f\n"
+                "G90\n"
+                "G1 X%.3f F%.3f\n"
+                "G1 X%.3f Y%.3f F%.3f\n"
+                "G1 X%.3f Y%.3f F%.3f\n"
+                "M400"
+                % (self.cutter_ram_accel,
+                   self.cutter_x, self.cutter_speed * 60.,
+                   cut_x, self.cutter_y,
+                   self.cutter_ram_speed * 60.,
+                   self.cutter_release_x, self.cutter_y,
+                   self.cutter_release_speed * 60.))
+            reactor = self.printer.get_reactor()
+            reactor.pause(reactor.monotonic() + .2)
+            pressed = any(not st for t, st in self.cutter_events)
+        finally:
+            self.cutter_events = None
+        self.status['last_cut_sensor_pressed'] = pressed
+        key = 'cut_sensor_hits' if pressed else 'cut_sensor_misses'
+        self.status[key] = self.status.get(key, 0) + 1
+        if not pressed and self.status.get('cut_sensor_hits'):
+            # Only once the sensor has tripped on a cut since the
+            # restart: on a toolhead whose sensor never changes (DXC2)
+            # every cut would count as a miss
+            self._count(slot, 'cut_misses')
+        if not pressed:
+            # With the DXC2 the sensor has never changed during a cut
+            # (10-25), so this is a log line, not a warning
+            logging.info("k2_cfs: knife sensor did not change during "
+                         "the cut at X%.2f", cut_x)
+
+    def _free_stuck_knife(self, gcmd):
+        # The lever has been let go and the sensor still reads pressed: the
+        # blade is held by the filament. Move the filament under it in
+        # growing steps, both ways round, looking after every move. The
+        # moves add up to nothing. A sensor that never changes (DXC2) reads
+        # returned, so this never runs there. None is pressed too: Klipper
+        # only reports a button once it differs from 0, so a knife already
+        # stuck at the restart has reported nothing (19 Dec).
+        if self.cutter_switch_state is True:
+            return True
+        if self.knife_free_distance <= 0.:
+            return False
+        reactor = self.printer.get_reactor()
+        self.status['knife_stuck'] = self.status.get('knife_stuck', 0) + 1
+        logging.info("k2_cfs: knife still pressed after the lever was let"
+                     " go, moving the filament to free it")
+        step = 0.
+        self.gcode.run_script_from_command(
+            "SAVE_GCODE_STATE NAME=K2_CFS_FREE_KNIFE")
+        try:
+            while step < self.knife_free_distance - 1e-6:
+                step = min(step + .5, self.knife_free_distance)
+                for move in (step, -step, -step, step):
+                    self.gcode.run_script_from_command(
+                        "M83\nG1 E%.3f F%.3f\nM400"
+                        % (move, min(60. + (step - .5) * 80., 180.)))
+                    reactor.pause(reactor.monotonic() + .3)
+                    if self.cutter_switch_state is True:
+                        self.status['knife_freed'] = \
+                            self.status.get('knife_freed', 0) + 1
+                        logging.info("k2_cfs: knife free after E%+.1f", move)
+                        return True
+        finally:
+            self.gcode.run_script_from_command(
+                "RESTORE_GCODE_STATE NAME=K2_CFS_FREE_KNIFE")
+        logging.info("k2_cfs: knife still stuck after %.1f mm both ways",
+                     self.knife_free_distance)
+        return False
 
     def cmd_CFS_CUT_UNLOAD(self, gcmd):
         # The cut, and if it didn't go all the way through (the hub can't
