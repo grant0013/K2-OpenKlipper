@@ -145,6 +145,7 @@ The full explanation is in `config/ORCA-K2-PROFILE.cfg`.
   [CFS](docs/CFS-PROTOCOL.md), [PRTouch](docs/PRTOUCH.md),
   [motor controller](docs/MOTOR-CONTROLLER.md),
   [PA calibration](docs/PA-CALIBRATION.md),
+  [Phaetus DXC2 extruder](docs/PHAETUS-DXC2.md),
   [start sequence](docs/START-SEQUENCE.md),
   [screen and camera](docs/SCREEN-AND-CAMERA.md),
   [external host](docs/EXTERNAL-HOST.md),

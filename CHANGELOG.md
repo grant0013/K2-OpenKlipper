@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **New guide: the Phaetus DXC2 extruder.** What went wrong with ours on CFS
+  colour changes, what we do not blame it for, and how to go back to the stock
+  extruder: `docs/PHAETUS-DXC2.md`.
 - **Cleaner corners: pressure advance smoothing is back to Creality's 0.038.**
   We shipped 0.06, which spreads the correction over more time than a fast
   corner takes, so PETG corners bulged even with the right pressure advance.
