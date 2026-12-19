@@ -98,13 +98,31 @@ at 200 mm/s outer walls:
 - PA 0.085 gave the cleanest corners and seams.
 - PA 0.10 starved at line ends.
 
-A second test showed smoothing 0.06 beats 0.038 at the same PA. Inner walls
-above about 18 mm³/s starve on this hotend whatever the PA, so keep PETG flow
-caps at 16-18.
+Inner walls above about 18 mm³/s starve on this hotend whatever the PA, so
+keep PETG flow caps at 16-18.
+
+### Smoothing: 0.038, not 0.06
+
+These boxes also seemed to show smoothing 0.06 beating 0.038, and K2
+OpenKlipper shipped 0.06 until 19 December 2026. Their inner walls ran at the
+hotend's melt limit, so that comparison may not have been fair.
+
+On 19 December, Elegoo PETG at 245 °C on the stock extruder, with walls at
+115 mm/s and 5000 mm/s²:
+
+- A 40 mm tile bulged at every corner with smoothing 0.06 at PA 0.073.
+- One print held two rows of chevrons: smoothing 0.06 with PA 0.073-0.121, and
+  0.038 with PA 0.061-0.109. The one picked was PA 0.079 at 0.038.
+- The same tile at PA 0.079 and smoothing 0.038 was far better.
+
+A head braking from 115 mm/s for a corner takes about 21 ms. Smoothing over
+60 ms puts much of the correction before or after the corner. The gauge read
+0.072-0.076 (three sweeps) and 0.071 (step test) on the same filament. This is
+one filament on one K2.
 
 ## Gotchas
 
 - Without `CFS_FEED_START` the extruder pulls the filament off the spool
   against the CFS take-up tension and slips within a second at 5 mm/s.
-- `pressure_advance_smooth_time` is printer-wide in Klipper; 0.06 worked
-  better than 0.038 on this machine.
+- `pressure_advance_smooth_time` is printer-wide in Klipper. The right PA
+  depends on it, so check your PA again after changing it.
