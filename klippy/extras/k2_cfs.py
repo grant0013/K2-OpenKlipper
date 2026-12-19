@@ -414,7 +414,7 @@ class K2CFS:
         self.cutter_speed = config.getfloat(
             'cutter_speed', 100., above=0.)
         self.cutter_cut_x = config.getfloat(
-            'cutter_cut_x', -7.2, minval=-10., maxval=-5.)
+            'cutter_cut_x', -7.6, minval=-10., maxval=-5.)
         self.cutter_release_x = config.getfloat(
             'cutter_release_x', -1.7,
             minval=self.cutter_cut_x, maxval=0.)
@@ -484,12 +484,14 @@ class K2CFS:
         # Then: move the filament back and forth a little at a time, up to
         # knife_free_distance, until the knife springs back, and cut again
         # knife_free_depth deeper. Stock K2 extruder, PETG, 19 Dec 2026:
-        # stuck at X-7.2, free after E+0.5 E-0.5, clean cut at X-8.0.
+        # stuck at X-7.2, X-7.6 (the calibrated depth) and X-8.0, each time
+        # free after E+-0.5 and cut clean at X-8.0. 0.4 deeper than the
+        # calibrated depth is the cutter's end stop.
         # knife_free_distance 0 = stop the change as before.
         self.knife_free_distance = config.getfloat(
             'knife_free_distance', 2., minval=0., maxval=4.)
         self.knife_free_depth = config.getfloat(
-            'knife_free_depth', .8, minval=0., maxval=1.5)
+            'knife_free_depth', .4, minval=0., maxval=1.5)
         self._last_unload_status = None
         self._cut_failure_recoverable = False
         # CFS motor speeds, 0-255 (0 = leave the box's own value). The box
@@ -677,6 +679,17 @@ class K2CFS:
         buttons = self.printer.load_object(config, 'buttons')
         buttons.register_buttons(
             [self.cutter_switch_pin], self._handle_cutter_switch)
+        # The X and Y motors pulse their stall wires when they feel the
+        # cutter's end stop (METHOD=STALL). The same pins are the X and Y
+        # homing endstops, and stock listens to them the same way.
+        self.cutter_stall_trips = None
+        ppins = self.printer.lookup_object('pins')
+        self.cutter_stall_pins = config.getlist('cutter_stall_pins', ())
+        for pin in self.cutter_stall_pins:
+            ppins.allow_multi_use_pin(pin)
+            buttons.register_buttons(
+                [pin], lambda eventtime, state, pin=pin:
+                self._handle_cutter_stall(eventtime, state, pin))
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
         self.printer.register_event_handler("klippy:ready",
@@ -2046,20 +2059,36 @@ class K2CFS:
                trip - self.cutter_cut_x,
                "returned" if returned else "DID NOT RETURN"))
 
+    # Creality's own calibration, recorded move by move on a K2 (firmware
+    # 1.1.8.3, 19 Dec 2026): X motor in stall mode 3 (2 = printing), ram at
+    # 100 mm/s and 25000 mm/s2, from X50, 0.1 mm deeper each time from X-5
+    CAL_STALL_MODE = 3
+    CAL_PRINT_MODE = 2
+    CAL_RAM_SPEED = 100.
+    CAL_RAM_ACCEL = 25000.
+    CAL_CLEAR_X = 50.
+    CAL_DWELL = .3
+
+    def _handle_cutter_stall(self, eventtime, state, pin):
+        logging.info("k2_cfs: stall wire %s %s at %.3f", pin,
+                     "on" if state else "off", eventtime)
+        if state and self.cutter_stall_trips is not None:
+            self.cutter_stall_trips.append(pin)
+
     def _cutter_calibrate_stall(self, gcmd):
-        # Stock's cutter calibration (and Jacob10383's CALIBRATE_CUT_POS):
-        # ram the cutter from its staging point at the real cut speed, a
-        # little deeper each time, and read the X/Y motors' protection latch
-        # after each ram. The first two rams in a row that hit the end
-        # stop give the cut position, less cutter_stall_offset. A hit can
-        # cost the closed-loop motor its position, so X is homed again
-        # after each one. Reported only, like the sensor method.
+        # Same method as stock MOTOR_CHECK_CUT_POS: push the cutter lever a
+        # little deeper each time until the motor feels the end stop twice in
+        # a row; the cut position is cutter_stall_offset short of the second
+        # hit. The X motor has to be in its sensitive stall mode for this, and
+        # it reports the stop as a short pulse on its stall wire: the status
+        # query reads clean and the wire is low again a moment later, so it
+        # needs the listener. Reported only.
         self._require_idle(gcmd)
-        self._require_safe_motion(gcmd, "CFS_CUTTER_CALIBRATE")
         if gcmd.get_int('CONFIRM', 0, minval=0, maxval=1) != 1:
             raise gcmd.error(
-                "CFS_CUTTER_CALIBRATE METHOD=STALL rams the cutter up to"
-                " 60 times: stay with the printer and run it with CONFIRM=1")
+                "CFS_CUTTER_CALIBRATE METHOD=STALL pushes the cutter up to"
+                " 46 times: stay with the printer and run it with CONFIRM=1")
+        self._require_safe_motion(gcmd, "CFS_CUTTER_CALIBRATE")
         if self._nozzle_has_filament() is True:
             raise gcmd.error(
                 "Filament is at the nozzle: the rams would cut it. Unload"
@@ -2067,83 +2096,90 @@ class K2CFS:
         bus = self.printer.lookup_object('k2_motor_bus', None)
         if bus is None:
             raise gcmd.error("No k2_motor_bus: the X/Y motors cannot be read")
+        if not self.cutter_stall_pins:
+            raise gcmd.error("[k2_cfs] cutter_stall_pins is not set: the"
+                             " motors' stall wires cannot be read")
         start = gcmd.get_float('START', self.cutter_cal_start_x, maxval=0.)
-        stop = gcmd.get_float('STOP', -11., minval=-11., below=start)
+        stop = gcmd.get_float('STOP', self.cutter_cal_min_x, minval=-11.,
+                              below=start)
         step = gcmd.get_float('STEP', .1, minval=.05, maxval=.5)
         toolhead = self.printer.lookup_object('toolhead')
         prior_accel = toolhead.get_status(0.).get('max_accel')
+        reactor = self.printer.get_reactor()
         travel = self.cutter_speed * 60.
-        stage = ("G90\nG1 Y%.3f F%.3f\nG1 X%.3f F%.3f\nM400"
-                 % (self.cutter_y, travel, self.cutter_x, travel))
-
-        # CoreXY: a ram along X drives both belt motors, and on a real K2
-        # the stall latched on the Y motor (0x82) while X read clean
-        # (11-02), so a hit is either motor stalling
+        ram = self.CAL_RAM_SPEED * 60.
         motors = ('x', 'y')
-
-        def hit():
-            for name in motors:
-                detail = bus.query_protection(name)
-                if detail is None:
-                    raise gcmd.error("The %s motor did not answer its status"
-                                     " query; calibration stopped"
-                                     % name.upper())
-                if detail.get('stalled') or detail.get('has_error'):
-                    return True
-            return False
 
         def clear():
             for name in motors:
                 bus.clear_faults(name)
 
-        clear()
-        self.gcode.run_script_from_command(
-            "SAVE_GCODE_STATE NAME=K2_CUT_STALL")
         hits = []
         previous = False
         x = start
+        self.status['cutter_cal_x'] = None
+        self.gcode.run_script_from_command(
+            "SAVE_GCODE_STATE NAME=K2_CUT_STALL")
         try:
-            self.gcode.run_script_from_command(stage)
-            if hit():
+            self.gcode.run_script_from_command(
+                "G90\nG1 X%.3f F%.3f\nG1 Y%.3f F%.3f\nM400"
+                % (self.CAL_CLEAR_X, travel, self.cutter_y, travel))
+            if not bus.set_motor_stall_mode('x', self.CAL_STALL_MODE):
                 raise gcmd.error(
-                    "The X or Y motor reports a stall before any ram; clear"
-                    " the cutter area and home X")
+                    "The X motor did not take the calibration stall mode."
+                    " Nothing was moved against the cutter")
+            clear()
+            self.cutter_stall_trips = []
             while x >= stop - 1e-6:
-                gcmd.respond_info("Cutter calibration: ram to X%.2f" % x)
                 self.gcode.run_script_from_command(
                     "SET_VELOCITY_LIMIT ACCEL=%.3f\n"
-                    "G1 X%.3f Y%.3f F%.3f\nM400\n"
-                    "G1 X%.3f F%.3f\nM400\n"
-                    "SET_VELOCITY_LIMIT ACCEL=%.3f"
-                    % (self.cutter_ram_accel, x, self.cutter_y,
-                       self.cutter_ram_speed * 60., self.cutter_x, travel,
-                       prior_accel))
-                now_hit = hit()
+                    "G1 X%.3f F%.3f\nM400"
+                    % (self.CAL_RAM_ACCEL, x, ram))
+                reactor.pause(reactor.monotonic() + self.CAL_DWELL)
+                # Also counts a pulse from pulling away after the push
+                # before, which comes a few steps earlier than one from the
+                # push itself. Stock counts both.
+                trips, self.cutter_stall_trips = self.cutter_stall_trips, []
+                now_hit = bool(trips)
+                gcmd.respond_info(
+                    "Cutter calibration: push to X%.2f%s"
+                    % (x, ": stop felt (%s)" % ", ".join(sorted(set(trips)))
+                       if now_hit else ""))
                 if now_hit:
                     hits.append(x)
-                    # back to a known X before the next ram; stall homing
-                    # leaves its own stall flag, so clear after it
-                    self.gcode.run_script_from_command("G28 X\n" + stage)
                     clear()
-                    if previous:
-                        break
+                self.gcode.run_script_from_command(
+                    "G1 X%.3f F%.3f\nM400" % (self.CAL_CLEAR_X, ram))
+                if now_hit and previous:
+                    break
                 previous = now_hit
                 x = round(x - step, 4)
         finally:
+            self.cutter_stall_trips = None
+            restored = bus.set_motor_stall_mode('x', self.CAL_PRINT_MODE)
+            clear()
             self.gcode.run_script_from_command(
                 "SET_VELOCITY_LIMIT ACCEL=%.3f\n"
                 "RESTORE_GCODE_STATE NAME=K2_CUT_STALL" % prior_accel)
+            if not restored:
+                gcmd.respond_info(
+                    "!! The X motor did not confirm its printing mode. Switch"
+                    " the printer off and on before printing")
+            if hits:
+                # A hit can cost the motor its position; homing leaves a
+                # stall flag of its own
+                self.gcode.run_script_from_command("G28 X")
+                clear()
         if len(hits) < 2 or hits[-1] != round(hits[-2] - step, 4):
-            self.status['cutter_cal_x'] = None
             raise gcmd.error(
-                "No two rams in a row hit the cutter end stop between X%.2f"
-                " and X%.2f (hits: %s). The cut position is unchanged."
+                "No two pushes in a row reached the cutter end stop between"
+                " X%.2f and X%.2f (hits: %s). The cut position is unchanged."
                 % (start, stop, ", ".join("%.2f" % h for h in hits)
                    or "none"))
         result = round(hits[-1] + self.cutter_stall_offset, 2)
         self.status['cutter_cal_x'] = result
         gcmd.respond_info(
-            "CFS cutter (motor stall): end stop hit at X%.2f and X%.2f;"
+            "CFS cutter (motor stall): end stop felt at X%.2f and X%.2f;"
             " cut position X%.2f (%.1f mm short of it). Current cut"
             " position X%.2f. To use it, in printer-overrides.cfg:\n"
             "[k2_cfs]\ncutter_cut_x: %.2f"
@@ -2628,9 +2664,9 @@ class K2CFS:
                         " X%.2f): check the blade" % (cut_x, deeper))
                 gcmd.respond_info(
                     "CFS slot %s: the knife came back from the second cut at"
-                    " X%.2f. If this keeps happening, set cutter_cut_x to"
-                    " %.2f or check the cutter blade"
-                    % (slot, deeper, deeper))
+                    " X%.2f. If this keeps happening, check the cutter blade,"
+                    " then run CFS_CUTTER_CALIBRATE METHOD=STALL CONFIRM=1"
+                    % (slot, deeper))
             self.gcode.run_script_from_command(
                 "M83\n"
                 "G1 E-%.3f F%.3f\n"

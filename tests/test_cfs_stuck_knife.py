@@ -82,7 +82,7 @@ class StuckKnifeTest(unittest.TestCase):
         self.assertEqual(len(cfs.unloads), 1)
         self.assertEqual((cfs.status['knife_stuck'],
                           cfs.status['knife_freed']), (1, 1))
-        self.assertTrue(any('set cutter_cut_x to -8.00' in m for m in said))
+        self.assertTrue(any('check the cutter blade' in m for m in said))
 
     def test_stops_nudging_the_moment_it_is_free(self):
         for n in (1, 3, 7, 16):

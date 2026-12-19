@@ -257,9 +257,19 @@ else
     esac
     # The printer's own Creality cutter calibration, if the stock config has one
     STOCK_CUT=$(grep -h "^#\*# cut_pos_x" /mnt/UDISK/printer_data/config/printer.cfg 2>/dev/null | tail -1 | awk '{print $NF}')
-    CUT_X=$(python3 - "$EXTRUDER" "${STOCK_CUT:-}" <<'PY'
+    # Creality's G28 ends by moving the Y belt motor alone (-3 mm) without
+    # correcting the position, so its X reads half of that away from ours
+    # (CoreXY): its X-6.10 is our X-7.60.
+    STOCK_NUDGE=$(sed -n '/^\[homing_override\]/,$ s/^ *FORCE_MOVE STEPPER=stepper_y DISTANCE=\(-\{0,1\}[0-9.]*\).*/\1/p' /mnt/UDISK/printer_data/config/sensorless.cfg 2>/dev/null | head -1)
+    CUT_X=$(python3 - "$EXTRUDER" "${STOCK_CUT:-}" "${STOCK_NUDGE:-}" <<'PY'
 import sys
 extruder, stock = sys.argv[1], sys.argv[2]
+try:
+    shift = float(sys.argv[3]) / 2.0
+    if abs(shift) > 2.5:
+        shift = 0.0
+except (IndexError, ValueError):
+    shift = 0.0
 try:
     cal = float(stock)
     if not -9.5 <= cal <= -5.5:
@@ -270,7 +280,7 @@ if extruder == "dxc2":
     # At least as deep as the -8.0 a DXC2 needed for clean cuts
     cut = min(cal - 0.8, -8.0) if cal is not None else -8.0
 else:
-    cut = cal if cal is not None else -7.2
+    cut = cal + shift if cal is not None else -7.6
 print("%.2f" % max(-10.0, min(-5.0, cut)))
 PY
 )
