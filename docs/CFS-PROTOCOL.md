@@ -417,6 +417,41 @@ print:
   pushes to X-11. Stock firmware only uses it as a knife-at-rest check before
   and after the cut; stock's `cut_pos_x` comes from a closed-loop motor check
   (`MOTOR_CHECK_CUT_POS`), not this sensor.
+- **Cutter depth calibration.** `CFS_CUTTER_CALIBRATE METHOD=STALL CONFIRM=1`
+  copies Creality's `MOTOR_CHECK_CUT_POS`, recorded move by move on a K2
+  (firmware 1.1.8.3, 19 Dec): X motor in stall mode 3 (`00 11 03`), push the
+  lever from X50 at 100 mm/s and 25000 mm/s2, 0.1 mm deeper each time from
+  X-5, until the motor reports a stall twice running, then 0.4 mm back. The
+  motor reports it as a pulse of about 5 ms on its stall wire (PB11), from
+  the push or from pulling away again. The `00 0c 0b` status reads clean, and
+  a later look at the wire finds it low, so `cutter_stall_pins` listens to it.
+- **Creality's X is not ours.** Their G28 ends with `FORCE_MOVE
+  STEPPER=stepper_y DISTANCE=-3` and does not correct the position. One belt
+  motor alone moves a CoreXY head diagonally, so their X and Y are each
+  1.5 mm off from then on: their X-6.10 is our X-7.60. The same nudge here
+  moved our result by 1.4 mm (0.1 mm steps). On one K2 Creality's calibration
+  gave X-6.10 and ours X-7.60 and X-7.70. Any other X or Y position copied
+  from Creality's config has the same 1.5 mm in it.
+- **Stuck knife.** On the stock K2 extruder the knife sensor works: it trips
+  at about X-5.04 and reads returned again once the lever is let go. On
+  19 Dec, with a knife from a Phaetus DXC2 in the stock extruder, the first
+  cut into freshly loaded PETG left the knife stuck in the filament both
+  times (X-7.2, then X-8.0), the sensor still pressed long after the head had
+  backed off. What freed it both times: nozzle hot, filament 0.5 mm forward,
+  0.5 mm back. The cut after that, at X-8.0, was clean both times. At the
+  calibrated depth (X-7.6) the first cut stuck as well, so depth is not the
+  cause; the odd blade is the likely one, not yet checked with a new stock
+  knife.
+  `CFS_CUT_UNLOAD` now does this by itself: it moves the filament back and
+  forth in 0.5 mm steps up to `knife_free_distance` (2 mm, 0 = off), looking
+  at the sensor after every move, then cuts once more `knife_free_depth`
+  (0.4 mm: the end stop, from the calibrated depth) deeper, never past
+  `cut_recovery_min_x`. A knife already stuck
+  from an earlier try, or from before a restart, is freed first and then cuts
+  at the normal depth. If the knife sticks twice, or will not come free, the
+  change stops with the filament still loaded. The `k2_cfs` status fields
+  `knife_stuck` and `knife_freed` count it since the restart. A toolhead whose
+  sensor never changes (DXC2) always reads returned, so nothing changes there.
 - **Temperature wait.** The tool change waited with `M109`, which holds until
   the PID settles within 1 °C: up to 106 s at an unchanged temperature. It now
   waits until the nozzle is within `toolchange_temp_margin` (3 °C).

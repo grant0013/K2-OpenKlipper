@@ -78,6 +78,8 @@ def make_cfs(fail_at):
     cfs._last_unload_status = None
     cfs._cut_failure_recoverable = False
     cfs.cut_recovery_tries = 1
+    cfs.cut_recovery_min_x = -9.5
+    cfs.knife_free_distance, cfs.knife_free_depth = 2., .8
     for name in ('purge_return_x', 'purge_safe_y', 'purge_entry_x',
                  'purge_y', 'purge_gate_x', 'purge_x', 'cutter_x',
                  'cutter_y', 'cutter_cut_x', 'cutter_release_x'):

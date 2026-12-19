@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **The cutter calibration works, and gives the same depth as Creality's.**
+  `CFS_CUTTER_CALIBRATE METHOD=STALL CONFIRM=1` never felt the cutter's end
+  stop: it read the motors' status, but the motor only reports this as a short
+  pulse on its stall wire. It now works the way Creality's own calibration
+  does (recorded on a K2) and pushes at 100 mm/s instead of ramming at 500.
+  Unload first, home, and stay with the printer. It shows the number to put
+  in `cutter_cut_x`; nothing is saved. Tried on one K2 so far.
+- **The installer set the stock extruder's cut 1.5 mm too shallow.** It copied
+  Creality's saved cut position, but Creality's X is 1.5 mm away from ours
+  after homing. New installs correct for it. **If you already have K2
+  OpenKlipper with the stock extruder, run the calibration above** and set
+  `cutter_cut_x` in `printer-overrides.cfg`: updates keep your old number.
+- **A CFS cutter knife stuck in the filament frees itself.** When the knife
+  sensor still reads pressed after a cut, the change used to stop with
+  "cutter did not return after ram/release". Now the filament is moved back
+  and forth by 0.5 to 2 mm until the knife springs back, then cut once more
+  0.4 mm deeper. If it sticks twice, or will not come free, the change stops
+  as before with the filament still loaded: check the blade. Set
+  `knife_free_distance: 0` under `[k2_cfs]` to switch it off. Toolheads whose
+  knife sensor never changes (Phaetus DXC2) are not affected.
 - **Fan commands no longer hold up a print on the K2's own computer.** Every
   `M106` reads the slot list, and Klipper copied the whole filament library
   (over 300 filaments) each time: about a quarter of a second, twice for some

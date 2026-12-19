@@ -340,8 +340,12 @@ settings are only ever written to RAM, so a power cycle restores them.
 
 - **Colour-change cuts are incomplete** (the CFS reports it cannot pull the
   filament back, or a strand stays in the extruder): the cutter does not go in
-  far enough. In Mainsail, make `cutter_cut_x` in `printer-overrides.cfg` 0.2 to
-  0.4 more negative (allowed range -10 to -5), save, and restart.
+  far enough, or the blade is worn. Unload, home, and run
+  `CFS_CUTTER_CALIBRATE METHOD=STALL CONFIRM=1` from the console, staying with
+  the printer: it pushes the cutter up to 46 times and takes about a minute
+  and a half. Put the number it shows in `cutter_cut_x` in
+  `printer-overrides.cfg`, save, and restart. Do it again after changing the
+  blade or the extruder.
 
 - **Mainsail says Klipper is not ready, or homing fails after a restart:**
   power the printer off and on. Klipper restarts without a power cycle can leave

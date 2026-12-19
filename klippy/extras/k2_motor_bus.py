@@ -789,6 +789,16 @@ class K2MotorBus:
             results.append((name, addr, ok, frame, resp))
         return results
 
+    def set_motor_stall_mode(self, name, mode):
+        """Stall mode of one motor. True when it echoed the mode back."""
+        addr = self.motor_addr(name)
+        for attempt in range(2):
+            frame, resp = self.motor_request(
+                name, (0x00, proto.FUNC_STALL_MODE, mode))
+            if self._stall_ack(resp, addr) == mode:
+                return True
+        return False
+
     def read_value(self, name, index):
         """One 'get value' (00 08 <index>) float from motor x, y or e, or
         None without a valid 4-byte reply."""
