@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+Changes taken from upstream Klipper (our base is `d7cea5b`). Tested offline
+with the K2 and K2 Plus configs, and with Python 3.9 and greenlet 1.0.0 as on
+the K2. **Not printed with yet.** No change to the C code or the board
+firmware.
+
+- **Reading the print file no longer holds up the printer.** The G-code file
+  (and `[save_variables]` and `temperature_host`, if you use them) is read on
+  a separate thread. With storage slowed to 150 ms per read, Klipper used to
+  stop for 150 ms each time; now it carries on. We have not shown that this
+  changes the "Timer too close" reports in #24. (upstream df1a8cd8, a5572347,
+  cb020566, 332fbf23, 2b2f8ecb, d8659974)
+- **Pausing or cancelling while the file is being read is safe.** This is our
+  own addition: with the upstream change alone, a cancel in the moment the
+  file ended could shut Klipper down, and a pause there could end as a
+  finished print.
+- **Klipper logs when something holds it up.** Once it is ready, anything that
+  keeps it busy for 50 ms or more writes `Reactor ... busy for 0.123 with:`
+  and the names of the functions to `klippy.log`. These lines are a
+  measurement, not a fault; how many a K2 writes is not known yet. If you see
+  "Timer too close", please send the log with them in. (6abe01df, a18ef018,
+  12951118, a83fa605, e5465051, 0499b303)
+- **Less work for each status update.** What changed is worked out once and
+  shared by Mainsail, the touchscreen and other clients, not once for each.
+  (67c8c2d4, 741be53a, c8d9a79e)
+- **The log header is no longer repeated for every line** after a midnight
+  rollover that did not advance. (7bc4d094)
+- **Axis twist compensation** uses the probe's position on the bed, not the
+  nozzle's, and accepts 0 as a calibration point. Not used by our configs: if
+  you set up `[axis_twist_compensation]` with a probe beside the nozzle, keep
+  the calibration but measure a new bed mesh. (94a9658d, ede50baf)
+- Boards that send several ADC readings in one message have all of them used.
+  The K2 boards we checked send one at a time, so nothing changes there.
+  (5e20b21b)
+
 ## v0.4.27-alpha.1 (2026-12-20)
 
 RELEASE-NOTES-v0.4.27-alpha.1.md has the short version.

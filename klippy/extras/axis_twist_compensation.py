@@ -57,14 +57,14 @@ class AxisTwistCompensation:
             zo = 0.
             if self.z_compensations:
                 zo += self._get_interpolated_z_compensation(
-                    pos.test_x, self.z_compensations,
+                    pos.bed_x, self.z_compensations,
                     self.compensation_start_x,
                     self.compensation_end_x
                     )
 
             if self.zy_compensations:
                 zo += self._get_interpolated_z_compensation(
-                    pos.test_y, self.zy_compensations,
+                    pos.bed_y, self.zy_compensations,
                     self.compensation_start_y,
                     self.compensation_end_y
                     )
@@ -167,12 +167,12 @@ class Calibrater:
         if axis == 'X':
 
             self.compensation.clear_compensations('X')
-
-            if not all([
-                self.x_start_point[0],
-                self.x_end_point[0],
-                self.x_start_point[1]
-                ]):
+            check_points = [
+                    self.x_start_point[0],
+                    self.x_end_point[0],
+                    self.x_start_point[1]
+                    ]
+            if any(p is None for p in check_points):
                 raise self.gcmd.error(
                     """AXIS_TWIST_COMPENSATION for X axis requires
                     calibrate_start_x, calibrate_end_x and calibrate_y
@@ -194,12 +194,13 @@ class Calibrater:
         elif axis == 'Y':
 
             self.compensation.clear_compensations('Y')
+            check_points = [
+                    self.y_start_point[0],
+                    self.y_end_point[0],
+                    self.y_start_point[1]
+                    ]
 
-            if not all([
-                self.y_start_point[0],
-                self.y_end_point[0],
-                self.y_start_point[1]
-                ]):
+            if any(p is None for p in check_points):
                 raise self.gcmd.error(
                     """AXIS_TWIST_COMPENSATION for Y axis requires
                     calibrate_start_y, calibrate_end_y and calibrate_x
