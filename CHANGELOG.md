@@ -100,6 +100,14 @@ measured.
   heated and wiped at the chute, and the tap is done once more. If it still
   fails, the print stops as before. `home_debris_clean: False` under
   `[prtouch_mainline]` turns it off. Not tried on a printer yet.
+- **No more "Stepper too far in past" when a very detailed spot outruns the
+  printer.** Hundreds of tiny moves can take the K2's own board longer to
+  prepare than to print, and then the queue runs dry. That should only cost a
+  short pause, but Klipper started again 0.25 s later with over a second of
+  work still to do, sent the steps late and shut down. It now starts as much
+  later as the board needs. Seen on a K2 on 20 Dec, on a fast Benchy, and
+  repeated and fixed on a test bench; not printed on a K2 yet. You may see a
+  short pause at such a spot.
 
 ## v0.4.27-alpha.1 (2026-12-20)
 

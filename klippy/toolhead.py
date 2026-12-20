@@ -203,6 +203,15 @@ class LookAheadQueue:
 BUFFER_TIME_HIGH = 1.0
 BUFFER_TIME_START = 0.250
 PRIMING_CMD_TIME = 0.100
+# After the queue ran dry, start the next batch of moves later by the time
+# it takes to queue them (RESTART_MARGIN times, as their steps have to be
+# generated too). Hundreds of tiny moves take the K2's own board longer than
+# BUFFER_TIME_START, and steps sent late shut the MCU down.
+RESTART_MARGIN = 2.
+RESTART_MAX_EXTRA = 2.
+MOVE_QUEUE_TIME = 0.001  # Guess per move until it has been measured
+MOVE_QUEUE_MIN_MOVES = 20
+PRIMING_YIELD_TIME = 0.050
 
 # Main code to track events (and their timing) on the printer toolhead
 class ToolHead:
@@ -237,8 +246,10 @@ class ToolHead:
         if self.mcu.is_fileoutput():
             self.can_pause = False
         self.need_check_pause = -1.
+        self.last_yield_time = 0.
         # Print time tracking
         self.print_time = 0.
+        self.move_queue_time = MOVE_QUEUE_TIME
         self.special_queuing_state = "NeedPrime"
         self.priming_timer = None
         # Setup for generating moves
@@ -273,11 +284,27 @@ class ToolHead:
     # Print time tracking
     def _advance_move_time(self, next_print_time):
         self.print_time = max(self.print_time, next_print_time)
-    def _calc_print_time(self):
+    def _calc_restart_extra(self, move_count):
+        # Time to allow for queueing this many moves at a restart
+        return min(move_count * self.move_queue_time * RESTART_MARGIN,
+                   RESTART_MAX_EXTRA)
+    def _flush_before_restart(self, move_count):
+        # The last steps of the previous moves may still have to be generated,
+        # and queueing many new moves would hold that up. Call this with
+        # special_queuing_state still set, so that _handle_step_flush() leaves
+        # the moves still in the lookahead queue alone.
+        if move_count < MOVE_QUEUE_MIN_MOVES:
+            return
+        est_print_time = self.mcu.estimated_print_time(self.reactor.monotonic())
+        if self.print_time < (est_print_time + BUFFER_TIME_START
+                              + self._calc_restart_extra(move_count)):
+            self.motion_queuing.flush_remaining_steps()
+    def _calc_print_time(self, move_count=0):
         curtime = self.reactor.monotonic()
         est_print_time = self.mcu.estimated_print_time(curtime)
         kin_time = self.motion_queuing.calc_step_gen_restart(est_print_time)
-        min_print_time = max(est_print_time + BUFFER_TIME_START, kin_time)
+        min_print_time = max(est_print_time + BUFFER_TIME_START
+                             + self._calc_restart_extra(move_count), kin_time)
         if min_print_time > self.print_time:
             self.print_time = min_print_time
             self.printer.send_event("toolhead:sync_print_time",
@@ -288,12 +315,14 @@ class ToolHead:
             return
         # Resync print_time if necessary
         if self.special_queuing_state:
+            self._flush_before_restart(len(moves))
             # Transition from "NeedPrime"/"Priming" state to main state
             self.special_queuing_state = ""
             self.need_check_pause = -1.
-            self._calc_print_time()
+            self._calc_print_time(len(moves))
         # Queue moves into trapezoid motion queue (trapq)
         next_move_time = self.print_time
+        start_time = self.reactor.monotonic()
         with self.reactor.assert_no_pause():
             for move in moves:
                 if move.is_kinematic_move:
@@ -310,6 +339,11 @@ class ToolHead:
                                   + move.cruise_t + move.decel_t)
                 for cb in move.timing_callbacks:
                     cb(next_move_time)
+        if len(moves) >= MOVE_QUEUE_MIN_MOVES:
+            # Follow a slower host at once, a faster one slowly
+            move_time = (self.reactor.monotonic() - start_time) / len(moves)
+            self.move_queue_time = max(
+                move_time, .9 * self.move_queue_time + .1 * move_time)
         # Generate steps for moves
         self._advance_move_time(next_move_time)
         self.motion_queuing.note_mcu_movequeue_activity(next_move_time)
@@ -387,12 +421,18 @@ class ToolHead:
             pause_time = max(.005, min(1., pause_time))
             eventtime = self.reactor.pause(eventtime + pause_time)
             did_pause = True
+        if did_pause:
+            self.last_yield_time = eventtime
         if not self.special_queuing_state:
             # In main state - defer pause checking
             self.need_check_pause = self.print_time
             if not did_pause:
                 # May be falling behind - yield to avoid starving other tasks
-                self.reactor.pause(self.reactor.NOW)
+                self.last_yield_time = self.reactor.pause(self.reactor.NOW)
+        elif (self.can_pause
+              and eventtime > self.last_yield_time + PRIMING_YIELD_TIME):
+            # Reading the first moves in can take a slow host over a second
+            self.last_yield_time = self.reactor.pause(self.reactor.NOW)
     # Movement commands
     def get_position(self):
         return list(self.commanded_pos)

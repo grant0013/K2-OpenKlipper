@@ -195,6 +195,11 @@ class PrinterMotionQueuing:
         flush_time = self.need_step_gen_time
         self._await_flush_time(flush_time)
         self._advance_flush_time(flush_time)
+    def flush_remaining_steps(self):
+        # As flush_all_steps(), but never pauses: only for when the end of
+        # the queued moves is near
+        if self.last_step_gen_time < self.need_step_gen_time:
+            self._advance_flush_time(self.need_step_gen_time)
     def calc_step_gen_restart(self, est_print_time):
         kin_time = max(est_print_time + MIN_KIN_TIME, self.last_step_gen_time)
         return kin_time + self.kin_flush_delay
