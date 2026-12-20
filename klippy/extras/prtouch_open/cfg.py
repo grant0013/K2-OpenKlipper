@@ -122,6 +122,13 @@ class PrtouchConfig:
         self.pres_release_timeout = config.getfloat(
             'pres_release_timeout', default=0.25, minval=0.01, maxval=2.0,
         )
+        # Issue #24: send the steps of a tap this many seconds ahead. Klipper's
+        # usual 0.1 s for homing moves leaves no room for a short pause of
+        # the host, and the first step then comes too late for the board.
+        # The board drops the waiting steps at contact, so the nozzle does
+        # not go further down.
+        self.pres_tap_lead = config.getfloat(
+            'pres_tap_lead', default=0.25, minval=0.1, maxval=0.25)
         # After a probe that never triggered, log the MCU's 64-sample
         # pressure buffer for diagnosis. Read-only.
         self.probe_fail_dump = config.getboolean('probe_fail_dump', default=True)

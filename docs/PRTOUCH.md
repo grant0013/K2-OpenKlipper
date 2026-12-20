@@ -34,6 +34,13 @@ measured the bed):
   release within `pres_release_timeout` (0.25 s), otherwise a warning is
   printed and the next probe refuses to start. Motors off during a probe
   disarms it; a shutdown forgets the session.
+- **Tap lead** (`pres_tap_lead: 0.25`, issue #24). The steps of a tap are sent
+  0.25 s ahead instead of Klipper's usual 0.1 s for homing moves, so a short
+  pause of Klipper no longer makes a step arrive late ("Timer too close",
+  "Stepper too far in past"). The board drops the waiting steps at contact, so
+  the nozzle does not go further down; the lift after a tap starts up to
+  0.15 s later. `klippy.log` says after each tap how far ahead its steps went
+  out; `(LATE)` means a pause was longer than the lead. 0.1 is the old timing.
 - **No-trigger diagnostics** (`probe_fail_dump: True`). When a probe runs to
   its end without a contact edge, the MCU's 64-sample pressure buffer is read
   while still streaming and logged to `klippy.log` (summary on the console).

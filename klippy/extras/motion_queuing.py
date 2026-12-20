@@ -59,6 +59,8 @@ class PrinterMotionQueuing:
         self.sg_high_time = BGFLUSH_SG_HIGH_TIME
         # "Drip" timing (for homing and probing moves)
         self.drip_start_times = []
+        self.drip_time = DRIP_TIME
+        self.drip_lead = None
         # Register handlers
         printer.register_event_handler("klippy:shutdown", self._handle_shutdown)
     def set_buffer_headroom(self, headroom):
@@ -268,6 +270,11 @@ class PrinterMotionQueuing:
             self.do_kick_flush_timer = False
             self.reactor.update_timer(self.flush_timer, self.reactor.NOW)
     # "Drip" timing (for homing and probing moves)
+    def set_drip_time(self, drip_time=None):
+        # Send the steps of homing and probing moves this far ahead (None:
+        # back to the usual time). Steps still waiting in the MCU when the
+        # endstop triggers are dropped there, so it doesn't move further.
+        self.drip_time = DRIP_TIME if drip_time is None else drip_time
     def drip_update_time(self, start_time, end_time, drip_completion):
         self.drip_start_times.append(start_time)
         self._await_flush_time(start_time)
@@ -277,19 +284,26 @@ class PrinterMotionQueuing:
         self._advance_flush_time(start_time - SDS_CHECK_TIME, start_time)
         # Flush in segments until drip_completion signal
         flush_time = start_time
+        self.drip_lead = None
         while flush_time < end_time:
             if drip_completion.test():
                 break
             curtime = self.reactor.monotonic()
             est_print_time = self.mcu.estimated_print_time(curtime)
-            wait_time = flush_time - est_print_time - DRIP_TIME
+            wait_time = flush_time - est_print_time - self.drip_time
             if wait_time > 0. and self.can_pause:
                 # Pause before sending more steps
                 drip_completion.wait(curtime + wait_time)
                 continue
+            segment_time = flush_time
             flush_time = min(flush_time + DRIP_SEGMENT_TIME, end_time)
             self.note_mcu_movequeue_activity(flush_time)
             self._advance_flush_time(flush_time - SDS_CHECK_TIME, flush_time)
+            # Remember the least time any segment was sent ahead
+            curtime = self.reactor.monotonic()
+            lead = segment_time - self.mcu.estimated_print_time(curtime)
+            if self.drip_lead is None or lead < self.drip_lead:
+                self.drip_lead = lead
         # Restore background flushing
         self.reactor.update_timer(self.flush_timer, self.reactor.NOW)
         self._advance_flush_time(flush_time + self.kin_flush_delay)

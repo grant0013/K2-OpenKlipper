@@ -196,6 +196,7 @@ class PRTouchEndstopWrapper:
         )
 
         printer = self.obj.printer
+        self._motion_queuing = printer.load_object(config, 'motion_queuing')
         # Stock K2 architecture: nozzle_mcu:PA15 is wired to the main MCU's
         # inverted PC7 input. Register PC7 as a real Klipper MCU_endstop so
         # its edge halts probing through trsync instead of an 80ms host timer.
@@ -415,6 +416,7 @@ class PRTouchEndstopWrapper:
         # The MCUs are shut down; nothing can be sent. Forget the session so
         # a restart does not refuse its first probe as "already active".
         self._probe_active = False
+        self._set_tap_lead(None)
         self.sampler._streaming = False
         self.step._capture_active = False
 
@@ -562,6 +564,7 @@ class PRTouchEndstopWrapper:
                 self.step.stop_capture()
             raise
         self._probe_active = True
+        self._motion_queuing.drip_lead = None
         # The MCU deliberately suppresses triggering for the first
         # pres_dead_samples. Establish that baseline while stationary, before
         # Klipper arms PC7 and begins the probing move.
@@ -583,6 +586,18 @@ class PRTouchEndstopWrapper:
                 "K2-PRTouch: contact line PA15->PC7 is already triggered "
                 "after arming, before any movement; refusing to probe. Lift "
                 "the nozzle clear of the bed, clean it, and retry.")
+        self._set_tap_lead(self.cfg.pres_tap_lead)
+
+    def _set_tap_lead(self, lead):
+        """Lead time of the tap's steps; None: Klipper's usual time."""
+        self._motion_queuing.set_drip_time(lead)
+
+    def _log_tap_lead(self):
+        lead = self._motion_queuing.drip_lead
+        if lead is not None:
+            logging.info("K2-PRTouch: tap steps sent at least %.0f ms ahead%s",
+                         lead * 1000.,
+                         " (LATE)" if lead < 0. else "")
 
     def probe_finish(self, hmove):
         if not self._probe_active:
@@ -593,6 +608,8 @@ class PRTouchEndstopWrapper:
         finally:
             self.step.stop_capture()
             self._probe_active = False
+            self._log_tap_lead()
+            self._set_tap_lead(None)
             self.fan_cap.release()
         self.last_cleanup_ok = True
         # The next probe refuses to start on a stuck line anyway, so a line

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Z taps stand a short pause of Klipper (#24).** The steps of a tap were
+  sent 0.1 s ahead, so any longer pause of Klipper made a step arrive late:
+  "Timer too close" lines, at worst a "Stepper too far in past" stop. They are
+  now sent 0.25 s ahead (`pres_tap_lead` in `[prtouch_mainline]`), and
+  klippy.log says after each tap how much of it was left. In a replay on a
+  computer, a 0.15 s pause made the old steps 0.03 s late and the new ones not;
+  not tried on a printer yet. Thanks @mylife4aiurr for the measurements and @carmanspb for
+  comparing notes.
+
 ## v0.4.27-alpha.1 (2026-12-20)
 
 RELEASE-NOTES-v0.4.27-alpha.1.md has the short version.
