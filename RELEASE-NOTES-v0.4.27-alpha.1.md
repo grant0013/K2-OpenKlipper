@@ -60,9 +60,10 @@ Thanks to @mylife4aiurr for testing on a K2 Plus, and to Jacob10383,
 
 - **K2:** the maintainer's K2 has printed with these changes, with Klipper
   running on the printer itself. That includes a Benchy with 1,249 fan
-  commands, which had stopped twice before the fix. PL139-RESULT That
-  printer also carries CFS changes that are not in this release, so this exact
-  version has not been run on it.
+  commands, which had stopped twice before the fix. A long PETG print was still
+  running, four hours in, when this was released. That printer also carries
+  CFS changes that are not in this release, so this exact version has not been
+  run on it.
 - **K2 Plus:** @mylife4aiurr ran the code up to 18 December. A print kept its
   sliced temperatures and the chamber wait worked. **The cutter changes and
   the new smoothing came after that and have not been tried on a K2 Plus.**
