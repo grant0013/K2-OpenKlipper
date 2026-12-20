@@ -53,6 +53,13 @@ measured the bed):
   stay under the contact threshold). Otherwise, or if the second search
   finds nothing, it stops as before. `0` turns it off. Bed-mesh taps never do
   this.
+- **Debris cleaning at a print start** (`home_debris_clean: True`). When the
+  Z tap of a print start misses (with a working sensor and no press, as
+  above), touches too high, or the taps disagree, the `_HOME_DEBRIS` macro
+  shows "Debris detected on the nozzle" and heats, wipes and cools the nozzle
+  at the chute, with the bed lowered. Then Z is tapped again, once per home.
+  The wider second search only follows if that tap misses too. Homing by hand
+  never heats the nozzle for this. If cleaning fails, Z stays unhomed.
 - **Bed-mesh contact plane** (`probe_plane_check: True`,
   `probe_arm_below_z: 0.45`, `probe_plane_retries: 1`). `PRTOUCH_HOME_Z`
   defines the contact plane as Z=0. While the Z coordinate frame is still

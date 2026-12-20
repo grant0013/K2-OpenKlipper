@@ -209,6 +209,11 @@ class PRTouchMainlineProbe:
         self.home_miss_search = config.getfloat(
             "home_miss_search", 3.0, minval=0.0, maxval=5.0
         )
+        # During a print start only: a Z home that misses, or whose contacts
+        # are too high or do not agree, warns on the screen, runs the
+        # _HOME_DEBRIS macro (cleans the nozzle) once and taps again. False =
+        # no cleaning.
+        self.home_debris_clean = config.getboolean("home_debris_clean", True)
         self.probe_tap_samples = config.getint(
             "probe_tap_samples", 1, minval=1, maxval=9
         )
@@ -429,6 +434,31 @@ class PRTouchMainlineProbe:
     def start_probe_session(self, gcmd):
         return self.probe_session.start_probe_session(gcmd)
 
+    def _clean_debris(self, gcmd, why, start_z, lift_speed):
+        """Warn, clean the nozzle and come back. True if it was cleaned.
+
+        Only while a print is starting: the macro heats the nozzle, which a
+        G28 by hand must not do by itself.
+        """
+        stats = self.printer.lookup_object("print_stats", None)
+        if (not self.home_debris_clean or self.printer.is_shutdown()
+                or self.printer.lookup_object("gcode_macro _HOME_DEBRIS", None)
+                is None or stats is None):
+            return False
+        reactor = self.printer.get_reactor()
+        if stats.get_status(reactor.monotonic())["state"] != "printing":
+            return False
+        toolhead = self.printer.lookup_object("toolhead")
+        back = toolhead.get_position()
+        self.printer.lookup_object("gcode").run_script_from_command(
+            "_HOME_DEBRIS WHY='%s'" % (why,))
+        current = toolhead.get_position()
+        toolhead.manual_move([current[0], current[1], start_z], lift_speed)
+        toolhead.manual_move([back[0], back[1], start_z],
+                             self.scrub_travel_speed)
+        toolhead.wait_moves()
+        return True
+
     def cmd_PRTOUCH_HOME_Z(self, gcmd):
         """Run bounded K2-specific taps and define median contact as Z zero."""
         toolhead = self.printer.lookup_object("toolhead")
@@ -459,8 +489,10 @@ class PRTouchMainlineProbe:
         self.contact_plane_frame = None
         # After a wider search the taps before it do not count any more
         searched = {"done": False, "first_tap": 0}
+        cleaned = False
 
         def tap(trigger_zs):
+            nonlocal cleaned
             # Every tap starts from the same temporary absolute coordinate.
             # This prevents a retry or false trigger from walking the bed
             # downward one retract distance at a time.
@@ -507,6 +539,10 @@ class PRTouchMainlineProbe:
                     back[2] = start_z
                     toolhead.manual_move(back, lift_speed)
                     toolhead.wait_moves()
+                    if not cleaned:
+                        cleaned = self._clean_debris(
+                            gcmd, "the bed is not where it was last measured",
+                            start_z, lift_speed)
                     if self.home_settle_time:
                         reactor.pause(
                             reactor.monotonic() + self.home_settle_time)
@@ -515,8 +551,8 @@ class PRTouchMainlineProbe:
                     trigger_z = self.probing_move(
                         movepos, speed, start_z, gcmd)
                     gcmd.respond_info(
-                        "PRTouch: bed found at Z=%.3f. Plastic on the nozzle"
-                        " at the last homing, gone since, does this."
+                        "PRTouch: bed found at Z=%.3f, carrying on. Plastic on"
+                        " the nozzle at the last homing, gone since, does this."
                         % (trigger_z,))
             except self.printer.command_error:
                 # Return all the way to the fixed start coordinate before
@@ -564,13 +600,28 @@ class PRTouchMainlineProbe:
             gcmd.respond_info(msg)
 
         checked = tap_select.checked_tap(tap, max_contact_z, on_reject)
-        try:
-            median_z, trigger_zs, best = tap_select.collect_taps(
-                checked, sample_count, tolerance, max_touches, allowed_noisy
-            )
-        except (tap_select.TapSelectError, tap_select.TapContactError) as e:
-            toolhead.get_kinematics().clear_homing_state("z")
-            raise gcmd.error(str(e))
+        while True:
+            try:
+                median_z, trigger_zs, best = tap_select.collect_taps(
+                    checked, sample_count, tolerance, max_touches,
+                    allowed_noisy)
+                break
+            except (tap_select.TapSelectError,
+                    tap_select.TapContactError) as e:
+                why = ("something touches the bed before the nozzle does"
+                       if isinstance(e, tap_select.TapContactError)
+                       else "the bed taps do not agree")
+                try:
+                    again = not cleaned and self._clean_debris(
+                        gcmd, why, start_z, lift_speed)
+                except self.printer.command_error:
+                    toolhead.get_kinematics().clear_homing_state("z")
+                    raise
+                if not again:
+                    toolhead.get_kinematics().clear_homing_state("z")
+                    raise gcmd.error(str(e))
+                cleaned = True
+                searched["first_tap"] = 0
         spread = tap_select.sample_range(best)
 
         current = toolhead.get_position()

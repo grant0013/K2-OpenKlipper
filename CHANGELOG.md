@@ -94,6 +94,12 @@ measured.
   long ones. `c_helper.so` is rebuilt for the K2. The motor steps of three real
   prints are identical, and so are those of the K2's own library on the two
   files we ran it on. (kalico 80d56c7, k2-unlocked-klipper c7b6f63)
+- **Plastic on the nozzle: the print start cleans it and tries again.** If the
+  Z tap of a print start misses the bed, touches far too high or does not
+  repeat, the screen says "Debris detected on the nozzle", the nozzle is
+  heated and wiped at the chute, and the tap is done once more. If it still
+  fails, the print stops as before. `home_debris_clean: False` under
+  `[prtouch_mainline]` turns it off. Not tried on a printer yet.
 
 ## v0.4.27-alpha.1 (2026-12-20)
 
