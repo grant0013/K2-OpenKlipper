@@ -69,7 +69,7 @@ It prints your model, Creality firmware version, free space and print state,
 then asks **which extruder is fitted**: `1` for the stock Creality extruder,
 `2` for a Phaetus DXC2. The DXC2 needs longer pulls after each filament cut
 (Phaetus' K2 instructions) and a deeper cut, so the answer sets those two
-values. For the stock extruder it uses your printer's own Creality cutter
+values. If you have one, read [what we found with ours](PHAETUS-DXC2.md). For the stock extruder it uses your printer's own Creality cutter
 calibration. A CFS needs no question: it is found at every start, and
 without one the printer uses the rear spool holder (see
 [Printers without a CFS](#printers-without-a-cfs)). It ends with `Checks passed. Nothing was changed`. If it says `STOPPED:`, the
