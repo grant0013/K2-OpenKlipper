@@ -181,6 +181,11 @@ connection).
 
 ## 7. First print
 
+**Before the first heat**, with the printer cold, compare the nozzle and bed
+temperatures in Mainsail. They should be within a few degrees of each other.
+If they are not, don't heat the nozzle: see
+[Replaced hotends](#replaced-hotends).
+
 1. In Mainsail, check the **CFS** panel shows your loaded slots. Set each slot's
    filament with its edit button (material, colour).
 2. Print something small first, a calibration cube in PLA. `START_PRINT` heats
@@ -335,6 +340,39 @@ restores your settings.
 All of these are backed up in `/mnt/UDISK/openklipper-backups/` first. Nothing
 is flashed: the printer's control boards keep Creality's firmware, and motor
 settings are only ever written to RAM, so a power cycle restores them.
+
+## Replaced hotends
+
+The K2 ships with a nozzle temperature sensor of about 260K (its resistance in
+ohms at room temperature), and this project is set up for that. Some
+replacement hotends have a 100K sensor instead. We have had both kinds from
+the same Amazon seller, so the listing does not tell you which you have.
+
+With a 100K sensor on the 260K settings, the cold nozzle reads about 40-50 C
+in a normal room, and a print runs about 35 C colder than it shows. To be
+sure, measure the disconnected sensor at room temperature: roughly 100k or
+260k ohms.
+
+**Only for a 100K sensor**, put this in `printer-overrides.cfg` before heating
+the nozzle, then restart:
+
+```ini
+[thermistor k2_nozzle_thermistor]
+temperature1: 25
+resistance1: 98633
+temperature2: 220
+resistance2: 377
+temperature3: 320
+resistance3: 73
+```
+
+Check that the cold nozzle and bed now agree, then run
+`PID_CALIBRATE HEATER=extruder TARGET=220` and `SAVE_CONFIG`.
+
+**Never use this with a 260K sensor, and remove it if you fit one later.** The
+nozzle would run about 40 C hotter than it shows. The sign is a cold nozzle
+that reads far below room temperature. Don't go by the table in Creality's
+`printer.cfg` either: on one K2 it was the 100K one with a 260K sensor fitted.
 
 ## Troubleshooting
 

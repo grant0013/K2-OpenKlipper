@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## v0.4.27-alpha.1 (DATE)
 
+RELEASE-NOTES-v0.4.27-alpha.1.md has the short version.
+
+- **Docs: replaced hotends.** Some replacement K2 hotends have a 100K
+  temperature sensor, not the 260K one the K2 ships with, and then the nozzle
+  runs about 35 C colder than shown. How to tell, and the settings for it:
+  `docs/INSTALL.md`, "Replaced hotends" (#42, thanks @jammydodger6996-spec).
 - **New guide: the Phaetus DXC2 extruder.** What went wrong with ours on CFS
   colour changes, what we do not blame it for, and how to go back to the stock
   extruder: `docs/PHAETUS-DXC2.md`.
