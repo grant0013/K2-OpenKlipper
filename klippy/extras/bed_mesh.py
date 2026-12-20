@@ -217,6 +217,28 @@ class BedMesh:
                     % (z, self.fade_target))
             self.toolhead.move([x, y, z + self.fade_target] + newpos[3:], speed)
         else:
+            splitter = self.splitter
+            last = self.last_position
+            dx = newpos[0] - last[0]
+            dy = newpos[1] - last[1]
+            dz = newpos[2] - last[2]
+            # sum() like build_move(), as it may round unlike a + b + c
+            length = math.sqrt(sum([dx*dx, dy*dy, dz*dz]))
+            if length <= splitter.move_check_distance:
+                # Too short to split: only the end of the move would come
+                # back. Same sums as MoveSplitter.split(), and the start is
+                # still looked up so a bad mesh raises the same error. From
+                # Jacob10383/kalico 20f632e and
+                # carmanspb/k2-unlocked-klipper 4fbdd72.
+                z_mesh = splitter.z_mesh
+                z_mesh.calc_z(last[0], last[1])
+                z = z_mesh.calc_z(newpos[0], newpos[1])
+                offset = splitter.fade_offset
+                split_move = list(newpos)
+                split_move[2] += factor * (z - offset) + offset
+                self.toolhead.move(split_move, speed)
+                self.last_position[:] = newpos
+                return
             self.splitter.build_move(self.last_position, newpos, factor)
             while not self.splitter.traverse_complete:
                 split_move = self.splitter.split()

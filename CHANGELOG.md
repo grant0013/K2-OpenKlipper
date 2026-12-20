@@ -49,6 +49,11 @@ measured.
   unusual still go through the general parser, and what the printer is given is
   the same. (kalico c92284b, k2-unlocked-klipper d3e6c76)
 
+- **Moves of 3 mm or less skip the bed mesh splitter**, as it never splits
+  them. Over 80% of the moves in two real print files are that short, and mesh
+  correction takes about a fifth less time for each move. The Z height sent is
+  exactly the same. (kalico 20f632e, k2-unlocked-klipper 4fbdd72)
+
 ## v0.4.27-alpha.1 (2026-12-20)
 
 RELEASE-NOTES-v0.4.27-alpha.1.md has the short version.
