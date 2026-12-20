@@ -18,6 +18,19 @@ runs on; this project is not affiliated with the Klipper project.
 `klippy/chelper/c_helper.so` was cross-built from the included Klipper C
 sources for the K2 platform. It is not intended to be a proprietary binary.
 
+## Speed-ups from other K2 projects
+
+Some of the speed-ups in `klippy/` come from two other open K2 projects, both
+under GNU GPLv3:
+
+- Jacob10383's Kalico fork, <https://github.com/Jacob10383/kalico>, where they
+  were first written.
+- carmanspb's K2-Unlocked Klipper,
+  <https://github.com/carmanspb/k2-unlocked-klipper>, which adapted them to
+  mainline Klipper.
+
+`CHANGELOG.md` and the commit messages name the source commit of each one.
+
 ## Mainsail
 
 The bundled web client is Mainsail 2.18.2 from

@@ -36,6 +36,14 @@ firmware.
   The K2 boards we checked send one at a time, so nothing changes there.
   (5e20b21b)
 
+### Speed-ups from other K2 projects
+
+First written by [Jacob10383](https://github.com/Jacob10383/kalico) and adapted
+to mainline Klipper by
+[carmanspb](https://github.com/carmanspb/k2-unlocked-klipper), both GPL-3.0.
+Thank you both. The times are from a Mac; the share saved on a K2 has not been
+measured.
+
 ## v0.4.27-alpha.1 (2026-12-20)
 
 RELEASE-NOTES-v0.4.27-alpha.1.md has the short version.
