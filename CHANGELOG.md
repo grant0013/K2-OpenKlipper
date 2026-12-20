@@ -8,6 +8,12 @@
   because the nozzle no longer reached the bed. The Z tap now searches once
   more, up to 3 mm, and only if the force sensor is working and felt no press
   (`home_miss_search` under `[prtouch_mainline]`, 0 = off).
+- **Plastic on the nozzle: the print start cleans it and tries again.** If the
+  Z tap of a print start misses the bed, touches far too high or does not
+  repeat, the screen says "Debris detected on the nozzle", the nozzle is
+  heated and wiped at the chute, and the tap is done once more. If it still
+  fails, the print stops as before. `home_debris_clean: False` under
+  `[prtouch_mainline]` turns it off. Not tried on a printer yet.
 
 ## v0.4.27-alpha.1 (2026-12-20)
 

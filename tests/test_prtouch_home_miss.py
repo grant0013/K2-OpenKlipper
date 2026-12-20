@@ -66,8 +66,10 @@ class Bed:
     """contacts: the real contact Z at each tap (the last one repeats)."""
 
     def __init__(self, contacts, clean=True, search=3., position_min=-10.,
-                 samples=3, cleanup_ok=True):
+                 samples=3, cleanup_ok=True, state="standby", debris=True,
+                 macro=True, after_clean=None, clean_error=False):
         self.contacts = list(contacts)
+        self.cleaned = []
         self.targets = []
         self.toolhead = th = Toolhead()
 
@@ -82,16 +84,30 @@ class Bed:
                 th.pos[2] = z
                 return [movepos[0], movepos[1], z]
 
+        def run_script(script):
+            self.cleaned.append(script)
+            if clean_error:
+                raise Err("wipe failed")
+            th.pos = [205., 261., th.pos[2], -3.]
+            if after_clean is not None:
+                self.contacts[:] = after_clean
+
         objects = {
             "toolhead": th, "homing": Phoming(),
-            "gcode": types.SimpleNamespace(Coord=tuple)}
+            "gcode": types.SimpleNamespace(
+                Coord=tuple, run_script_from_command=run_script),
+            "print_stats": types.SimpleNamespace(
+                get_status=lambda t: {"state": state})}
+        if macro:
+            objects["gcode_macro _HOME_DEBRIS"] = object()
         p = self.probe = mod.PRTouchMainlineProbe.__new__(
             mod.PRTouchMainlineProbe)
         p.printer = types.SimpleNamespace(
             command_error=Err, is_shutdown=lambda: False,
             get_reactor=lambda: types.SimpleNamespace(
                 monotonic=lambda: 0., pause=lambda t: None),
-            lookup_object=lambda name, default=None: objects[name])
+            lookup_object=lambda name, default=None: objects.get(
+                name, default))
         p.config = types.SimpleNamespace()
         p.param_helper = types.SimpleNamespace(
             get_probe_params=lambda gcmd: {"lift_speed": 5.,
@@ -107,6 +123,7 @@ class Bed:
         p.home_max_touches, p.home_allowed_noisy = 10, 3
         p.home_contact_max_z, p.probe_minimum_z = 1.5, -.6
         p.home_miss_search = search
+        p.home_debris_clean, p.scrub_travel_speed = debris, 100.
         self.position_min = position_min
 
     def home(self):
@@ -167,6 +184,72 @@ class HomeMiss(unittest.TestCase):
 
     def test_never_below_position_min(self):
         self.refused(Bed([-4.], position_min=-2.), [-.6, -2.])
+
+
+class Debris(unittest.TestCase):
+    """During a print start: warn, clean the nozzle once, tap again."""
+
+    def test_miss_cleans_then_searches(self):
+        bed = Bed([-1.085], state="printing")
+        bed.home()
+        self.assertEqual(len(bed.cleaned), 1)
+        self.assertEqual(bed.targets, [-.6, -3., -1.585, -1.585])
+        self.assertEqual(bed.toolhead.pos[:2], [130., 125.])
+        self.assertAlmostEqual(bed.toolhead.pos[2], 6.085)
+
+    def test_contact_too_high_is_cleaned_off(self):
+        bed = Bed([2.2], state="printing", after_clean=[.01])
+        bed.home()
+        self.assertEqual(len(bed.cleaned), 1)
+        self.assertIn("before the nozzle", bed.cleaned[0])
+        self.assertEqual(bed.targets, [-.6, -.6, -.6, -.49, -.49])
+        self.assertAlmostEqual(bed.toolhead.pos[2], 4.99)
+        self.assertTrue(bed.toolhead.homed)
+
+    def test_soft_blob_with_unequal_taps_is_cleaned_off(self):
+        bed = Bed([.9, .8, .7, .6, .5, .4, .35, .28, .2, .1, .1],
+                  state="printing", after_clean=[.01])
+        bed.home()
+        self.assertEqual(len(bed.cleaned), 1)
+        self.assertIn("do not agree", bed.cleaned[0])
+        self.assertAlmostEqual(bed.toolhead.pos[2], 4.99)
+
+    def test_cleaned_only_once(self):
+        for contacts, after in (([2.2], [2.2]), ([-4.], [-4.]),
+                                ([2.2], [-4.])):
+            bed = Bed(contacts, state="printing", after_clean=after)
+            with self.assertRaises(Err):
+                bed.home()
+            self.assertEqual(len(bed.cleaned), 1)
+            self.assertFalse(bed.toolhead.homed)
+
+    def test_not_outside_a_print_start(self):
+        for kw in ({"state": "standby"}, {"state": "paused"},
+                   {"state": "printing", "debris": False},
+                   {"state": "printing", "macro": False}):
+            bed = Bed([2.2], **kw)
+            with self.assertRaises(Err):
+                bed.home()
+            self.assertEqual(bed.cleaned, [])
+            self.assertFalse(bed.toolhead.homed)
+
+    def test_doubtful_sensor_is_not_cleaned(self):
+        bed = Bed([-1.], clean=False, state="printing")
+        with self.assertRaises(Err):
+            bed.home()
+        self.assertEqual((bed.cleaned, bed.targets), ([], [-.6]))
+
+    def test_failed_clean_leaves_z_unhomed(self):
+        for contacts in ([2.2], [-1.]):
+            bed = Bed(contacts, state="printing", clean_error=True)
+            with self.assertRaisesRegex(Err, "wipe failed"):
+                bed.home()
+            self.assertFalse(bed.toolhead.homed)
+
+    def test_good_taps_do_not_clean(self):
+        bed = Bed([.01], state="printing")
+        bed.home()
+        self.assertEqual(bed.cleaned, [])
 
 
 class CleanMiss(unittest.TestCase):
