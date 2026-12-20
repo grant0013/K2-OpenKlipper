@@ -56,6 +56,10 @@ from . import fan_cap as fan_cap_mod
 
 # The nozzle MCU's pressure buffer holds 64 samples (docs/PRTOUCH.md).
 _PRES_BUF_LEN = 64
+# A missed tap counts as clean (sensor alive) from this many samples with
+# this many different values; a live gauge is never still.
+_MISS_MIN_SAMPLES = 32
+_MISS_MIN_DISTINCT = 8
 
 
 def _contact_hysteresis_hold(filtered_abs, entry_threshold,
@@ -211,6 +215,7 @@ class PRTouchEndstopWrapper:
         # Outcome of the last probe move, read by the bounded no-trigger
         # retry in prtouch_mainline.py.
         self.last_no_trigger = False
+        self.last_miss_samples = []
         self.last_cleanup_ok = False
         # Pressure hold thresholds scale by this for the next probe moves
         # (PRTOUCH_SCRUB's firmer press). Only firm_press() changes it.
@@ -533,6 +538,7 @@ class PRTouchEndstopWrapper:
             raise self.obj.printer.command_error(
                 "K2-PRTouch pressure session already active")
         self.last_no_trigger = False
+        self.last_miss_samples = []
         self.last_cleanup_ok = False
         # Slow the hotend fans before the baseline is taken: their
         # vibration alone can trip the gauge (stock prth_min_fans)
@@ -647,16 +653,30 @@ class PRTouchEndstopWrapper:
             if result == 0. and self._probe_active:
                 # The move ran to its end without a contact edge.
                 self.last_no_trigger = True
-                if self.cfg.probe_fail_dump:
-                    self._dump_pressure_buffer()
+                self._read_miss_buffer()
             return result
         finally:
             # HomingMove emits its end event later, but clean up immediately
             # after the trigger result so PC7 cannot remain asserted.
             self.probe_finish(None)
 
-    def _dump_pressure_buffer(self):
-        """Log the MCU's 64-sample pressure window after a missed contact.
+    def miss_was_clean(self):
+        """True if the last missed tap shows a working sensor and no press.
+
+        Judged on the force samples from the end of that move. Few samples or
+        a flat line: the sensor may be dead. A force at the contact threshold:
+        the nozzle may be on the bed without the trigger line reacting. Both
+        mean: do not search any further down.
+        """
+        values = self.last_miss_samples
+        if (not self.last_no_trigger or len(values) < _MISS_MIN_SAMPLES
+                or len(set(values)) < _MISS_MIN_DISTINCT):
+            return False
+        return (max(abs(v) for v in values) < self.cfg.min_hold
+                and max(values) - min(values) < self.cfg.min_hold)
+
+    def _read_miss_buffer(self):
+        """Keep (and log) the MCU's 64-sample pressure window after a miss.
 
         Read while still streaming: stopping first empties the buffer. Pages
         decode on their own (prtouch_open.zip). Never raises.
@@ -684,6 +704,9 @@ class PRTouchEndstopWrapper:
                 values.extend(vals)
                 ticks.extend(tks)
                 idx += n
+            self.last_miss_samples = list(values)
+            if not self.cfg.probe_fail_dump:
+                return
             meta = meta if isinstance(meta, dict) else {}
             if values:
                 summary = ("samples=%d first=%d last=%d min=%d max=%d "

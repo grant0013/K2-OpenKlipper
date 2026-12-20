@@ -202,6 +202,13 @@ class PRTouchMainlineProbe:
         self.home_contact_max_z = config.getfloat(
             "home_contact_max_z", 1.5, minval=0.0, maxval=10.0
         )
+        # A Z home tap that finds nothing above probe_minimum_z: the height Z
+        # was homed at can be off by a blob that has come off the nozzle
+        # since. If the force samples show a working sensor and no press,
+        # search once more, this many mm below Z=0. 0 = off (stop at once).
+        self.home_miss_search = config.getfloat(
+            "home_miss_search", 3.0, minval=0.0, maxval=5.0
+        )
         self.probe_tap_samples = config.getint(
             "probe_tap_samples", 1, minval=1, maxval=9
         )
@@ -376,7 +383,7 @@ class PRTouchMainlineProbe:
             return None
         return self.probe_arm_below_z
 
-    def probing_move(self, movepos, speed, start_z, gcmd):
+    def probing_move(self, movepos, speed, start_z, gcmd, hint=True):
         """probing_move() with one optional bounded retry on a clean miss."""
         toolhead = self.printer.lookup_object("toolhead")
         phoming = self.printer.lookup_object("homing")
@@ -395,7 +402,7 @@ class PRTouchMainlineProbe:
                         or not self.driver.last_cleanup_ok
                         or distance > self.no_trigger_retry_max_distance
                         or retry >= self.no_trigger_retries):
-                    if str(e) == _NO_TRIGGER_ERROR:
+                    if hint and str(e) == _NO_TRIGGER_ERROR:
                         gcmd.respond_info(_NO_TRIGGER_HINT)
                     raise
             retry += 1
@@ -450,6 +457,8 @@ class PRTouchMainlineProbe:
         )
         # A failed or partial home must not leave an old plane advertised.
         self.contact_plane_frame = None
+        # After a wider search the taps before it do not count any more
+        searched = {"done": False, "first_tap": 0}
 
         def tap(trigger_zs):
             # Every tap starts from the same temporary absolute coordinate.
@@ -463,14 +472,52 @@ class PRTouchMainlineProbe:
                 reactor.pause(reactor.monotonic() + self.home_settle_time)
 
             try:
-                target_z = probe_helpers.lookup_minimum_z(self.config)
-                if trigger_zs:
-                    reference_z = statistics.median(trigger_zs)
+                lowest_z = probe_helpers.lookup_minimum_z(self.config)
+                floor_z = self.probe_minimum_z
+                if searched["done"]:
+                    floor_z = min(floor_z, -self.home_miss_search)
+                target_z = lowest_z
+                recent = trigger_zs[searched["first_tap"]:]
+                if recent:
+                    reference_z = statistics.median(recent)
                     target_z = reference_z - self.home_followup_guard
-                target_z = max(target_z, self.probe_minimum_z)
+                target_z = max(target_z, floor_z)
                 movepos = toolhead.get_position()
                 movepos[2] = target_z
-                trigger_z = self.probing_move(movepos, speed, start_z, gcmd)
+                wider_z = max(lowest_z, -self.home_miss_search)
+                may_search = not searched["done"] and wider_z < target_z
+                try:
+                    trigger_z = self.probing_move(
+                        movepos, speed, start_z, gcmd, hint=not may_search)
+                except self.printer.command_error as e:
+                    if not may_search or str(e) != _NO_TRIGGER_ERROR:
+                        raise
+                    if (self.printer.is_shutdown()
+                            or not self.driver.last_cleanup_ok
+                            or not self.driver.miss_was_clean()):
+                        gcmd.respond_info(_NO_TRIGGER_HINT)
+                        raise
+                    gcmd.respond_info(
+                        "PRTouch: no bed where it was last measured, and the"
+                        " force sensor felt nothing: searching once more,"
+                        " down to Z=%.2f" % (wider_z,))
+                    searched["done"] = True
+                    searched["first_tap"] = len(trigger_zs)
+                    back = toolhead.get_position()
+                    back[2] = start_z
+                    toolhead.manual_move(back, lift_speed)
+                    toolhead.wait_moves()
+                    if self.home_settle_time:
+                        reactor.pause(
+                            reactor.monotonic() + self.home_settle_time)
+                    movepos = toolhead.get_position()
+                    movepos[2] = wider_z
+                    trigger_z = self.probing_move(
+                        movepos, speed, start_z, gcmd)
+                    gcmd.respond_info(
+                        "PRTouch: bed found at Z=%.3f. Plastic on the nozzle"
+                        " at the last homing, gone since, does this."
+                        % (trigger_z,))
             except self.printer.command_error:
                 # Return all the way to the fixed start coordinate before
                 # propagating any hardware-endstop failure.

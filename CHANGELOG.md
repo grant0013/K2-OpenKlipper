@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A print no longer stops when plastic came off the nozzle.** Homing by hand
+  with plastic stuck on the nozzle sets the bed height wrong. The next print
+  wiped it off, then stopped with "No trigger on probe after full movement",
+  because the nozzle no longer reached the bed. The Z tap now searches once
+  more, up to 3 mm, and only if the force sensor is working and felt no press
+  (`home_miss_search` under `[prtouch_mainline]`, 0 = off).
 - **Z taps stand a short pause of Klipper (#24).** The steps of a tap were
   sent 0.1 s ahead, so any longer pause of Klipper made a step arrive late:
   "Timer too close" lines, at worst a "Stepper too far in past" stop. They are
