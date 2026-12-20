@@ -60,6 +60,13 @@ measured.
   hang used to stop the nozzle for 2.2 seconds; now it does not stop.
   (kalico 6e85408, k2-unlocked-klipper 7cbd723)
 
+- **The "Reactor ... busy" lines name the G-code command**: the one that took
+  the time and the macro it came from, or the last move. If Klipper shuts
+  down, the log also lists the last 30 times it was held up for 20 ms or more,
+  and what it was doing at that moment. That list is what we would like to see
+  with a "Timer too close" report. This builds on the upstream lines above; it
+  does not add a second set. (after kalico 7e50582)
+
 ## v0.4.27-alpha.1 (2026-12-20)
 
 RELEASE-NOTES-v0.4.27-alpha.1.md has the short version.

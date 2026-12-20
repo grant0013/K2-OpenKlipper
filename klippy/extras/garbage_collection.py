@@ -4,11 +4,15 @@
 # Copyright (C) 2016-2026  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
+import collections
 import gc
 import logging
 from types import FunctionType, MethodType
 
 THRESHOLD = 0.05
+# Shorter ones are only kept, for the log of a shutdown
+RECENT_THRESHOLD = 0.02
+RECENT_COUNT = 30
 
 def get_function_owner(cb):
     if type(cb) in (FunctionType, MethodType):
@@ -19,17 +23,18 @@ def get_function_owner(cb):
         return "\'%s (%s:%d)\'" % (fn_name, file, line)
     return repr(cb)
 
-def _analyze_callback(eventtime, prev_eventtime, cbs):
-    duration = eventtime - prev_eventtime
-    pretty_cbs = [get_function_owner(cb) for cb in cbs]
-    logging.warning("Reactor %.3f busy for %.3f with:\n- %s" % (
-        eventtime, duration, ',\n- '.join(pretty_cbs)))
+def _format_busy(eventtime, duration, cbs, commands):
+    # Each callback once, in the order they first ran
+    pretty_cbs = list(dict.fromkeys([get_function_owner(cb) for cb in cbs]))
+    return "Reactor %.3f busy for %.3f with:\n- %s" % (
+        eventtime, duration, ',\n- '.join(pretty_cbs + commands))
 
 class GarbageCollection:
     def __init__(self, config):
         self.printer = printer = config.get_printer()
         # Perform gc on reactor idle
         self._last_gc_times = [0., 0., 0.]
+        self._recent_busy = collections.deque(maxlen=RECENT_COUNT)
         reactor = printer.get_reactor()
         reactor.set_idle_notifier(self._handle_idle)
         printer.register_event_handler("klippy:analyze_shutdown",
@@ -46,6 +51,29 @@ class GarbageCollection:
 
     def _handle_analyze_shutdown(self, msg, details):
         logging.info("Reactor garbage collection: %s", self._last_gc_times)
+        # The last times something held up the reactor, and what is running now
+        reactor = self.printer.get_reactor()
+        eventtime = reactor.monotonic()
+        loop_start = reactor.get_loop_start()
+        busy = list(self._recent_busy)
+        busy.append((eventtime, eventtime - loop_start,
+                     reactor.get_loop_callbacks(),
+                     self._describe_commands(loop_start)))
+        logging.info("Recent times the reactor was busy for %.3f or more, and"
+                     " now:\n%s", RECENT_THRESHOLD,
+                     "\n".join([_format_busy(*b) for b in busy]))
+
+    def _describe_commands(self, loop_start):
+        gcode = self.printer.lookup_object('gcode')
+        return gcode.describe_commands(loop_start)
+
+    def _handle_latency(self, eventtime, prev_eventtime, cbs):
+        busy = (eventtime, eventtime - prev_eventtime, cbs,
+                self._describe_commands(prev_eventtime))
+        # Not made into text unless it is logged
+        self._recent_busy.append(busy)
+        if busy[1] >= THRESHOLD:
+            logging.warning(_format_busy(*busy))
 
     def _handle_idle(self, eventtime, start_busy_time):
         gi = gc.get_count()
@@ -70,7 +98,8 @@ class GarbageCollection:
     def _handle_ready_latency(self):
         reactor = self.printer.get_reactor()
         def set_latency_notifier(eventtime):
-            reactor.set_latency_notifier(THRESHOLD, _analyze_callback)
+            reactor.set_latency_notifier(RECENT_THRESHOLD,
+                                         self._handle_latency)
         reactor.register_callback(set_latency_notifier)
 
     def _handle_disconnect(self):

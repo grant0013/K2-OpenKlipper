@@ -101,6 +101,54 @@ class GCodeCommand:
         return self.get(name, default, parser=float, minval=minval,
                         maxval=maxval, above=above, below=below)
 
+# Note which commands run, so that a report of something holding up the
+# reactor can name them. Plain moves are too many to time: only the last one
+# is kept. After the gcode labels in Jacob10383/kalico 7e50582.
+class CommandTimes:
+    MIN_TIME = .010
+    def __init__(self, reactor):
+        self.reactor = reactor
+        self.monotonic = reactor.monotonic
+        self.running = []
+        self.finished = collections.deque(maxlen=20)
+        self.last_move = None
+    def start(self, line):
+        entry = [line, self.monotonic()]
+        self.running.append(entry)
+        return entry
+    def end(self, entry):
+        # Only count time in this pass of the main loop: a command that waited
+        # before that didn't hold anything up
+        loop_start = self.reactor.get_loop_start()
+        duration = self.monotonic() - max(entry[1], loop_start)
+        if duration >= self.MIN_TIME:
+            self.finished.append((loop_start, duration, self._name(entry)))
+        # It is last, unless commands overlap (one run outside of the mutex)
+        pos = max(i for i, e in enumerate(self.running) if e is entry)
+        self.running.pop(pos)
+    def _name(self, entry):
+        # The command and the macros it was run from
+        names = []
+        for e in self.running:
+            names.append(e[0] if len(e[0]) <= 80 else e[0][:77] + '...')
+            if e is entry:
+                break
+        return ' > '.join(names[-4:])
+    # What ran in the pass of the main loop that began at loop_start
+    def describe(self, loop_start):
+        done = [(duration, name) for start, duration, name in self.finished
+                if start == loop_start]
+        done.sort(key=(lambda d: d[0]), reverse=True)
+        out = ["G-code '%s' took %.3f" % (name, duration)
+               for duration, name in done[:3]]
+        if self.running:
+            out.append("G-code '%s' is running"
+                       % (self._name(self.running[-1]),))
+        if self.last_move is not None:
+            out.append("last G-code move '%s'" % (self.last_move[:80],))
+            self.last_move = None
+        return out
+
 # Parse and dispatch G-Code commands
 class GCodeDispatch:
     error = CommandError
@@ -115,6 +163,7 @@ class GCodeDispatch:
         # Command handling
         self.is_printer_ready = False
         self.mutex = printer.get_reactor().mutex()
+        self.command_times = CommandTimes(printer.get_reactor())
         self.output_callbacks = []
         self.base_gcode_handlers = self.gcode_handlers = {}
         self.ready_gcode_handlers = {}
@@ -231,6 +280,12 @@ class GCodeDispatch:
             gcmd = GCodeCommand(self, cmd, origline, params, need_ack)
             # Invoke handler for command
             handler = self.gcode_handlers.get(cmd, self.cmd_default)
+            times = self.command_times
+            timed = None
+            if cmd == 'G1' or cmd == 'G0':
+                times.last_move = origline
+            elif cmd:
+                timed = times.start(origline)
             try:
                 handler(gcmd)
             except self.error as e:
@@ -245,12 +300,17 @@ class GCodeDispatch:
                 self._respond_error(msg)
                 if not need_ack:
                     raise
+            finally:
+                if timed is not None:
+                    times.end(timed)
             gcmd.ack()
     def run_script_from_command(self, script):
         self._process_commands(script.split('\n'), need_ack=False)
     def run_script(self, script):
         with self.mutex:
             self._process_commands(script.split('\n'), need_ack=False)
+    def describe_commands(self, loop_start):
+        return self.command_times.describe(loop_start)
     def get_mutex(self):
         return self.mutex
     def create_gcode_command(self, command, commandline, params):

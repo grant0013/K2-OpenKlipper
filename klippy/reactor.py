@@ -316,6 +316,11 @@ class SelectReactor:
     def set_latency_notifier(self, latency, latency_callback):
         self._latency_warning = latency
         self._latency_callback = latency_callback
+    def get_loop_start(self):
+        # When the current pass of the main loop started
+        return self._recent_eventtime
+    def get_loop_callbacks(self):
+        return list(self._recent_callbacks)
     def _dispatch_latency_callback(self, eventtime, prev_eventtime):
         prev_cbs = self._recent_callbacks
         self._recent_callbacks = [self._latency_callback]

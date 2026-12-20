@@ -96,6 +96,8 @@ class LatencyTest(ReactorTest):
         events = {}
         printer = types.SimpleNamespace(
             get_reactor=lambda: self.reactor,
+            lookup_object=lambda name: types.SimpleNamespace(
+                describe_commands=lambda loop_start: []),
             register_event_handler=lambda n, f: events.setdefault(
                 n, []).append(f))
         was_enabled = gc.isenabled()
@@ -122,6 +124,8 @@ class GarbageCollectionTest(ReactorTest):
         events = {}
         printer = types.SimpleNamespace(
             get_reactor=lambda: self.reactor,
+            lookup_object=lambda name: types.SimpleNamespace(
+                describe_commands=lambda loop_start: []),
             register_event_handler=lambda n, f: events.setdefault(
                 n, []).append(f))
         self.addCleanup(gc.enable if gc.isenabled() else gc.disable)
