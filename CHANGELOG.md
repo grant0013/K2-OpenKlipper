@@ -44,6 +44,11 @@ to mainline Klipper by
 Thank you both. The times are from a Mac; the share saved on a K2 has not been
 measured.
 
+- **Plain G0/G1 lines are read faster**: about 40% less time for each line of
+  two real print files. Lower case, line numbers, checksums and anything else
+  unusual still go through the general parser, and what the printer is given is
+  the same. (kalico c92284b, k2-unlocked-klipper d3e6c76)
+
 ## v0.4.27-alpha.1 (2026-12-20)
 
 RELEASE-NOTES-v0.4.27-alpha.1.md has the short version.
