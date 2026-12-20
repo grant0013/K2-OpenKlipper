@@ -4,8 +4,8 @@
 
 Changes taken from upstream Klipper (our base is `d7cea5b`). Tested offline
 with the K2 and K2 Plus configs, and with Python 3.9 and greenlet 1.0.0 as on
-the K2. **Not printed with yet.** No change to the C code or the board
-firmware.
+the K2. **Not printed with yet.** No change to the board firmware; the only
+change to the C code is the pressure advance one at the end.
 
 - **Reading the print file no longer holds up the printer.** The G-code file
   (and `[save_variables]` and `temperature_host`, if you use them) is read on
@@ -66,6 +66,13 @@ measured.
   and what it was doing at that moment. That list is what we would like to see
   with a "Timer too close" report. This builds on the upstream lines above; it
   does not add a second set. (after kalico 7e50582)
+
+- **Pressure advance takes less work on very short moves.** The smoothing
+  added up every move in its window again for each step; it now keeps running
+  totals. Up to about half the time where moves last 1 to 10 ms, and no gain on
+  long ones. `c_helper.so` is rebuilt for the K2. The motor steps of three real
+  prints are identical, and so are those of the K2's own library on the two
+  files we ran it on. (kalico 80d56c7, k2-unlocked-klipper c7b6f63)
 
 ## v0.4.27-alpha.1 (2026-12-20)
 
