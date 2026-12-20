@@ -3,9 +3,16 @@
 # Copyright (C) 2018-2024  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys, logging, io
+import os, sys, logging, io, threading, _thread
 
 VALID_GCODE_EXTS = ['gcode', 'g', 'gco']
+
+# A worker thread keeps this much of the file ahead of the print position in
+# the page cache, so that storage that hangs doesn't leave the print without
+# moves. From Jacob10383/kalico 6e85408 and carmanspb/k2-unlocked-klipper
+# 7cbd723.
+PREFETCH_AHEAD = 1 << 20
+PREFETCH_CHUNK = 64 << 10
 
 DEFAULT_ERROR_GCODE = """
 {% if 'heaters' in printer %}
@@ -28,8 +35,11 @@ class VirtualSD:
         self.must_pause_work = self.cmd_from_sd = False
         self.next_file_position = 0
         self.work_timer = None
+        self.prefetch_stop = None
         # Error handling
         gcode_macro = self.printer.load_object(config, 'gcode_macro')
+        aio = self.printer.load_object(config, 'aio_executor')
+        self.executor = aio.allocate_executor("virtual_sdcard")
         self.on_error_gcode = gcode_macro.load_template(
             config, 'on_error_gcode', DEFAULT_ERROR_GCODE)
         # Register commands
@@ -47,19 +57,24 @@ class VirtualSD:
         self.printer.register_event_handler("klippy:analyze_shutdown",
                                             self._handle_analyze_shutdown)
     def _handle_analyze_shutdown(self, msg, details):
-        if self.work_timer is not None:
-            self.must_pause_work = True
+        if self.work_timer is None:
+            return
+        file_position = self.file_position
+        current_file = self.current_file
+        self.must_pause_work = True
+        def log_debug_data(eventtime):
             try:
-                readpos = max(self.file_position - 1024, 0)
-                readcount = self.file_position - readpos
-                self.current_file.seek(readpos)
-                data = self.current_file.read(readcount + 128)
+                readpos = max(file_position - 1024, 0)
+                readcount = file_position - readpos
+                current_file.seek(readpos)
+                data = current_file.read(readcount + 128)
             except:
                 logging.exception("virtual_sdcard shutdown read")
                 return
             logging.info("Virtual sdcard (%d): %s\nUpcoming (%d): %s",
                          readpos, repr(data[:readcount]),
-                         self.file_position, repr(data[readcount:]))
+                         file_position, repr(data[readcount:]))
+        self.reactor.register_callback(log_debug_data)
     def stats(self, eventtime):
         if self.work_timer is None:
             return False, ""
@@ -111,6 +126,7 @@ class VirtualSD:
     def do_pause(self):
         if self.work_timer is not None:
             self.must_pause_work = True
+            self._stop_prefetch()
             while self.work_timer is not None and not self.cmd_from_sd:
                 self.reactor.pause(self.reactor.monotonic() + .001)
     def do_resume(self):
@@ -120,23 +136,28 @@ class VirtualSD:
         self.work_timer = self.reactor.register_timer(
             self.work_handler, self.reactor.NOW)
     def do_cancel(self):
+        old_file = None
         if self.current_file is not None:
             self.do_pause()
-            self.current_file.close()
-            self.current_file = None
+            old_file, self.current_file = self.current_file, None
             self.print_stats.note_cancel()
         self.file_position = self.file_size = 0
+        # Closing waits for the io thread: do it once the state is consistent
+        if old_file is not None:
+            old_file.close()
     # G-Code commands
     def cmd_error(self, gcmd):
         raise gcmd.error("SD write not supported")
     def _reset_file(self):
+        old_file = None
         if self.current_file is not None:
             self.do_pause()
-            self.current_file.close()
-            self.current_file = None
+            old_file, self.current_file = self.current_file, None
         self.file_position = self.file_size = 0
         self.print_stats.reset()
         self.printer.send_event("virtual_sdcard:reset_file")
+        if old_file is not None:
+            old_file.close()
     cmd_SDCARD_RESET_FILE_help = "Clears a loaded SD File. Stops the print "\
         "if necessary"
     def cmd_SDCARD_RESET_FILE(self, gcmd):
@@ -183,10 +204,13 @@ class VirtualSD:
             if fname not in flist:
                 fname = files_by_lower[fname.lower()]
             fname = os.path.join(self.sdcard_dirname, fname)
-            f = io.open(fname, 'r', newline='')
+            f = self.executor.submit(io.open, fname, 'rb', buffering=0)
+            f = self.executor.wrap_obj(f)
+            f = io.BufferedReader(f)
             f.seek(0, os.SEEK_END)
             fsize = f.tell()
             f.seek(0)
+            f = io.TextIOWrapper(f, newline='')
         except:
             logging.exception("virtual_sdcard file open")
             raise gcmd.error("Unable to open file")
@@ -221,8 +245,52 @@ class VirtualSD:
         self.next_file_position = pos
     def is_cmd_from_sd(self):
         return self.cmd_from_sd
+    # Read-ahead worker
+    def _start_prefetch(self):
+        stop = threading.Event()
+        try:
+            # Its own open of the same file, even if the path was since
+            # replaced or deleted
+            f = io.open("/proc/self/fd/%d" % (self.current_file.fileno(),),
+                        'rb', buffering=0)
+            # The worker closes the file
+            _thread.start_new_thread(self._prefetch, (f, stop))
+        except Exception:
+            # The print carries on without it
+            logging.exception("virtual_sdcard prefetch start")
+            return
+        self.prefetch_stop = stop
+    def _stop_prefetch(self):
+        if self.prefetch_stop is not None:
+            self.prefetch_stop.set()
+            self.prefetch_stop = None
+    def _prefetch(self, f, stop):
+        try:
+            with f:
+                fd = f.fileno()
+                buf = bytearray(PREFETCH_CHUNK)
+                ahead = 0
+                while not stop.is_set():
+                    pos = self.file_position
+                    if ahead < pos or ahead > pos + 2 * PREFETCH_AHEAD:
+                        ahead = pos
+                    if ahead >= pos + PREFETCH_AHEAD:
+                        stop.wait(.1)
+                        continue
+                    count = os.preadv(fd, [buf], ahead)
+                    if not count:
+                        stop.wait(.5)
+                        continue
+                    ahead += count
+        except Exception:
+            logging.exception("virtual_sdcard prefetch read")
     # Background work timer
     def work_handler(self, eventtime):
+        try:
+            return self._work_handler(eventtime)
+        finally:
+            self._stop_prefetch()
+    def _work_handler(self, eventtime):
         logging.info("Starting SD card print (position %d)", self.file_position)
         self.reactor.unregister_timer(self.work_timer)
         try:
@@ -231,11 +299,12 @@ class VirtualSD:
             logging.exception("virtual_sdcard seek")
             self.work_timer = None
             return self.reactor.NEVER
+        self._start_prefetch()
         self.print_stats.note_start()
         gcode_mutex = self.gcode.get_mutex()
         partial_input = ""
         lines = []
-        error_message = None
+        error_message = finished_file = None
         while not self.must_pause_work:
             if not lines:
                 # Read more data
@@ -244,10 +313,13 @@ class VirtualSD:
                 except:
                     logging.exception("virtual_sdcard read")
                     break
+                if self.must_pause_work:
+                    # Paused or cancelled while waiting for the io thread.
+                    # Drop the data: resuming seeks to file_position.
+                    break
                 if not data:
-                    # End of file
-                    self.current_file.close()
-                    self.current_file = None
+                    # End of file (closed below, as closing waits too)
+                    finished_file, self.current_file = self.current_file, None
                     logging.info("Finished SD card print")
                     self.gcode.respond_raw("Done printing file")
                     break
@@ -302,6 +374,8 @@ class VirtualSD:
             self.print_stats.note_pause()
         else:
             self.print_stats.note_complete()
+        if finished_file is not None:
+            finished_file.close()
         return self.reactor.NEVER
 
 def load_config(config):

@@ -7,9 +7,87 @@
   "Timer too close" lines, at worst a "Stepper too far in past" stop. They are
   now sent 0.25 s ahead (`pres_tap_lead` in `[prtouch_mainline]`), and
   klippy.log says after each tap how much of it was left. In a replay on a
-  computer, a 0.15 s pause made the old steps 0.03 s late and the new ones not;
-  not tried on a printer yet. Thanks @mylife4aiurr for the measurements and @carmanspb for
-  comparing notes.
+  computer, a 0.15 s pause made the old steps 0.03 s late and the new ones not.
+  On one K2, 17 taps with it were none of them late, and 10 on one spot agreed
+  within 0.002 mm; not tried on a K2 Plus yet. Thanks @mylife4aiurr for the
+  measurements and @carmanspb for comparing notes.
+- **`[hark_gcwatch]` no longer leaks memory.** With `freeze_interval` set, as
+  our own example said, Klipper lost about 28 MB an hour during a print, and
+  a print of 10 hours could run a K2 out of memory. The option now does
+  nothing, so take it out of printer-overrides.cfg. Without it, or without
+  the section, you were not affected.
+
+Changes taken from upstream Klipper (our base is `d7cea5b`). Tested offline
+with the K2 and K2 Plus configs, and with Python 3.9 and greenlet 1.0.0 as on
+the K2. **Not printed with yet.** No change to the board firmware; the only
+change to the C code is the pressure advance one at the end.
+
+- **Reading the print file no longer holds up the printer.** The G-code file
+  (and `[save_variables]` and `temperature_host`, if you use them) is read on
+  a separate thread. With storage slowed to 150 ms per read, Klipper used to
+  stop for 150 ms each time; now it carries on. We have not shown that this
+  changes the "Timer too close" reports in #24. (upstream df1a8cd8, a5572347,
+  cb020566, 332fbf23, 2b2f8ecb, d8659974)
+- **Pausing or cancelling while the file is being read is safe.** This is our
+  own addition: with the upstream change alone, a cancel in the moment the
+  file ended could shut Klipper down, and a pause there could end as a
+  finished print.
+- **Klipper logs when something holds it up.** Once it is ready, anything that
+  keeps it busy for 50 ms or more writes `Reactor ... busy for 0.123 with:`
+  and the names of the functions to `klippy.log`. These lines are a
+  measurement, not a fault; how many a K2 writes is not known yet. If you see
+  "Timer too close", please send the log with them in. (6abe01df, a18ef018,
+  12951118, a83fa605, e5465051, 0499b303)
+- **Less work for each status update.** What changed is worked out once and
+  shared by Mainsail, the touchscreen and other clients, not once for each.
+  (67c8c2d4, 741be53a, c8d9a79e)
+- **The log header is no longer repeated for every line** after a midnight
+  rollover that did not advance. (7bc4d094)
+- **Axis twist compensation** uses the probe's position on the bed, not the
+  nozzle's, and accepts 0 as a calibration point. Not used by our configs: if
+  you set up `[axis_twist_compensation]` with a probe beside the nozzle, keep
+  the calibration but measure a new bed mesh. (94a9658d, ede50baf)
+- Boards that send several ADC readings in one message have all of them used.
+  The K2 boards we checked send one at a time, so nothing changes there.
+  (5e20b21b)
+
+### Speed-ups from other K2 projects
+
+First written by [Jacob10383](https://github.com/Jacob10383/kalico) and adapted
+to mainline Klipper by
+[carmanspb](https://github.com/carmanspb/k2-unlocked-klipper), both GPL-3.0.
+Thank you both. The times are from a Mac; the share saved on a K2 has not been
+measured.
+
+- **Plain G0/G1 lines are read faster**: about 40% less time for each line of
+  two real print files. Lower case, line numbers, checksums and anything else
+  unusual still go through the general parser, and what the printer is given is
+  the same. (kalico c92284b, k2-unlocked-klipper d3e6c76)
+
+- **Moves of 3 mm or less skip the bed mesh splitter**, as it never splits
+  them. Over 80% of the moves in two real print files are that short, and mesh
+  correction takes about a fifth less time for each move. The Z height sent is
+  exactly the same. (kalico 20f632e, k2-unlocked-klipper 4fbdd72)
+
+- **The print file is read 1 MB ahead.** Reading on a separate thread keeps
+  Klipper running while the storage hangs, but the print itself still ran out
+  of moves once a hang lasted more than about 0.8 seconds. Offline, a 3 second
+  hang used to stop the nozzle for 2.2 seconds; now it does not stop.
+  (kalico 6e85408, k2-unlocked-klipper 7cbd723)
+
+- **The "Reactor ... busy" lines name the G-code command**: the one that took
+  the time and the macro it came from, or the last move. If Klipper shuts
+  down, the log also lists the last 30 times it was held up for 20 ms or more,
+  and what it was doing at that moment. That list is what we would like to see
+  with a "Timer too close" report. This builds on the upstream lines above; it
+  does not add a second set. (after kalico 7e50582)
+
+- **Pressure advance takes less work on very short moves.** The smoothing
+  added up every move in its window again for each step; it now keeps running
+  totals. Up to about half the time where moves last 1 to 10 ms, and no gain on
+  long ones. `c_helper.so` is rebuilt for the K2. The motor steps of three real
+  prints are identical, and so are those of the K2's own library on the two
+  files we ran it on. (kalico 80d56c7, k2-unlocked-klipper c7b6f63)
 
 ## v0.4.27-alpha.1 (2026-12-20)
 

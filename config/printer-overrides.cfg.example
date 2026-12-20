@@ -62,14 +62,12 @@
 #
 #   [hark_afc]
 #
-# Keep Python's garbage collection short during prints: logs any collection
-# over log_ms, and with freeze_interval > 0 freezes old objects that often
-# while printing. HARK_GC_STATUS reports. For "Stepper too far in past"
-# with no other cause on a slow host:
+# Logs any Python garbage collection over log_ms. HARK_GC_STATUS reports. To
+# look for the cause of "Stepper too far in past" on a slow host. If you set
+# freeze_interval here before, take it out: it leaked memory in long prints.
 #
 #   [hark_gcwatch]
 #   log_ms: 20
-#   freeze_interval: 30
 #
 # Flow governor: reads the extruder motor current during a print and lowers
 # the print's max flow when the feed struggles (a dragging tube, a dryer
