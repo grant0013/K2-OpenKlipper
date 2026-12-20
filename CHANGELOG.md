@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **`[hark_gcwatch]` no longer leaks memory.** With `freeze_interval` set, as
+  our own example said, Klipper lost about 28 MB an hour during a print, and
+  a print of 10 hours could run a K2 out of memory. The option now does
+  nothing, so take it out of printer-overrides.cfg. Without it, or without
+  the section, you were not affected.
+
 Changes taken from upstream Klipper (our base is `d7cea5b`). Tested offline
 with the K2 and K2 Plus configs, and with Python 3.9 and greenlet 1.0.0 as on
 the K2. **Not printed with yet.** No change to the board firmware; the only

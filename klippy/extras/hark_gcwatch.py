@@ -4,11 +4,15 @@
 # went quiet for ~0.5-1 s with nothing logged. A full (gen 2) collection of
 # everything created since start-up is a likely cause on the Celeron host.
 #
-# Watch: every collection that takes log_ms or more is logged with its
-# generation and time. Status: max_ms, slow, last.
-# Mitigation (freeze_interval > 0): while a print runs, gc.freeze() every
-# freeze_interval seconds, so a gen 2 pass only scans what is new since the
-# last freeze. When the printer is idle again it unfreezes and collects once.
+# Every collection that takes log_ms or more is logged with its generation and
+# time. Status: max_ms, slow, last.
+#
+# It only watches. garbage_collection.py already freezes what exists at
+# start-up, which is what keeps a gen 2 pass short (20-40 ms on a K2).
+# Until 20 Dec 2026 freeze_interval froze again every so many seconds during a
+# print. That also froze whatever was waiting to be collected at that moment,
+# and it was never freed: 28 MB an hour on a K2, until Linux stopped Klipper
+# after a print of 10 hours. The option is still accepted and does nothing.
 #
 # Copyright (C) 2026  Hark Tech
 # This file may be distributed under the terms of the GNU GPLv3 license.
@@ -19,19 +23,15 @@ import time
 class HarkGCWatch:
     def __init__(self, config):
         self.printer = config.get_printer()
-        self.reactor = self.printer.get_reactor()
         self.log_ms = config.getfloat('log_ms', 20., minval=0.)
-        self.freeze_interval = config.getfloat('freeze_interval', 0.,
-                                               minval=0.)
+        if config.getfloat('freeze_interval', 0., minval=0.):
+            logging.info("hark_gcwatch: freeze_interval is no longer used, it"
+                         " made Klipper run out of memory in long prints")
         self._t0 = None
         self.max_ms = 0.
         self.slow = 0
         self.last = None
-        self.freezes = 0
-        self.frozen = False
-        self.print_stats = None
         gc.callbacks.append(self._gc_cb)
-        self.printer.register_event_handler("klippy:ready", self._ready)
         self.printer.register_event_handler("klippy:disconnect",
                                             self._disconnect)
         gcode = self.printer.lookup_object('gcode')
@@ -58,50 +58,22 @@ class HarkGCWatch:
                          info.get('generation'), ms, info.get('collected'),
                          gc.get_freeze_count())
 
-    def _ready(self):
-        self.print_stats = self.printer.lookup_object('print_stats', None)
-        if self.freeze_interval > 0.:
-            self.reactor.register_timer(self._tick, self.reactor.NOW)
-
     def _disconnect(self):
         if gc.callbacks.count(self._gc_cb):
             gc.callbacks.remove(self._gc_cb)
 
-    def _printing(self, eventtime):
-        if self.print_stats is None:
-            return False
-        state = self.print_stats.get_status(eventtime).get('state')
-        return state in ('printing', 'paused')
-
-    def _tick(self, eventtime):
-        if self._printing(eventtime):
-            gc.freeze()
-            self.frozen = True
-            self.freezes += 1
-        elif self.frozen:
-            # Idle again: give everything back to the collector once.
-            gc.unfreeze()
-            self.frozen = False
-            t0 = time.perf_counter()
-            gc.collect()
-            logging.info("hark_gcwatch: idle unfreeze + collect %.1f ms",
-                         (time.perf_counter() - t0) * 1000.)
-            # Keep start-up objects out of later scans, as at start-up.
-            gc.freeze()
-        return eventtime + self.freeze_interval
-
     def get_status(self, eventtime):
         return {'max_ms': round(self.max_ms, 1), 'slow': self.slow,
-                'last': self.last, 'freezes': self.freezes,
+                'last': self.last,
                 'frozen_objects': gc.get_freeze_count(),
                 'counts': list(gc.get_count())}
 
     def cmd_HARK_GC_STATUS(self, gcmd):
-        s = self.get_status(self.reactor.monotonic())
+        s = self.get_status(None)
         gcmd.respond_info("GC: max %.1f ms, %d slow (>= %.0f ms), last %s,"
-                          " freezes %d, frozen objects %d, counts %s"
+                          " frozen objects %d, counts %s"
                           % (s['max_ms'], s['slow'], self.log_ms, s['last'],
-                             s['freezes'], s['frozen_objects'], s['counts']))
+                             s['frozen_objects'], s['counts']))
 
 def load_config(config):
     return HarkGCWatch(config)
