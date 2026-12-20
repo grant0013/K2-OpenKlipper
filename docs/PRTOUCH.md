@@ -37,6 +37,15 @@ measured the bed):
 - **No-trigger diagnostics** (`probe_fail_dump: True`). When a probe runs to
   its end without a contact edge, the MCU's 64-sample pressure buffer is read
   while still streaming and logged to `klippy.log` (summary on the console).
+- **Second search after a missed Z home tap** (`home_miss_search: 3.0`). Z
+  homed with plastic on the nozzle puts Z=0 too far from the nozzle. If a
+  print start then wipes the plastic off, the Z tap stops at
+  `probe_minimum_z` (-0.6) without reaching the bed. It now searches once
+  more, down to Z=-3, but only if the 64 force samples from the end of the
+  missed tap show a working sensor (the readings vary) and no press (they
+  stay under the contact threshold). Otherwise, or if the second search
+  finds nothing, it stops as before. `0` turns it off. Bed-mesh taps never do
+  this.
 - **Bed-mesh contact plane** (`probe_plane_check: True`,
   `probe_arm_below_z: 0.45`, `probe_plane_retries: 1`). `PRTOUCH_HOME_Z`
   defines the contact plane as Z=0. While the Z coordinate frame is still

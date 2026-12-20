@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **A print no longer stops when plastic came off the nozzle.** Homing by hand
+  with plastic stuck on the nozzle sets the bed height wrong. The next print
+  wiped it off, then stopped with "No trigger on probe after full movement",
+  because the nozzle no longer reached the bed. The Z tap now searches once
+  more, up to 3 mm, and only if the force sensor is working and felt no press
+  (`home_miss_search` under `[prtouch_mainline]`, 0 = off).
+
 ## v0.4.27-alpha.1 (2026-12-20)
 
 RELEASE-NOTES-v0.4.27-alpha.1.md has the short version.
