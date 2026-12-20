@@ -54,6 +54,12 @@ measured.
   correction takes about a fifth less time for each move. The Z height sent is
   exactly the same. (kalico 20f632e, k2-unlocked-klipper 4fbdd72)
 
+- **The print file is read 1 MB ahead.** Reading on a separate thread keeps
+  Klipper running while the storage hangs, but the print itself still ran out
+  of moves once a hang lasted more than about 0.8 seconds. Offline, a 3 second
+  hang used to stop the nozzle for 2.2 seconds; now it does not stop.
+  (kalico 6e85408, k2-unlocked-klipper 7cbd723)
+
 ## v0.4.27-alpha.1 (2026-12-20)
 
 RELEASE-NOTES-v0.4.27-alpha.1.md has the short version.
