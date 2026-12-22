@@ -171,5 +171,13 @@ class ConfigTest(unittest.TestCase):
             self.assertEqual(section.count("\nmax_start_gap:"), 1)
 
 
+class NoQr(unittest.TestCase):
+    def test_does_not_use_qr(self):
+        # numpy.linalg.qr ends in KeyError 'info' on the K2's own computer
+        src = (ROOT / "klippy" / "extras" / "pa_tester.py").read_text(
+            encoding="utf-8")
+        self.assertNotIn("linalg.qr(", src)
+
+
 if __name__ == "__main__":
     unittest.main()

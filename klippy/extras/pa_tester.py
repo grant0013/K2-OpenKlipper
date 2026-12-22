@@ -680,6 +680,16 @@ class StepResponseTest:
     JOINT_TAU_RANGE = (0.004, 0.5)
     JOINT_CLIP = 5.            # drop samples this many sigmas off the fit
 
+    def _detrend(self, dt, values):
+        # Take the best level and straight line out of values (one row, or
+        # one per tau). By hand: numpy.linalg.qr does not work on the K2's
+        # own computer (it ends in KeyError 'info').
+        np = self.numpy
+        t = dt - np.mean(dt)
+        values = values - np.mean(values, axis=-1, keepdims=True)
+        slope = np.matmul(values, t) / max(float(np.sum(t * t)), 1e-30)
+        return values - np.multiply.outer(slope, t)
+
     def _joint_sums(self, steps, taus):
         # Per step and tau: sums over the step's samples of x*x, x*y and y*y,
         # x = exp(-t/tau) and y = force, with the step's own level and drift
@@ -688,9 +698,8 @@ class StepResponseTest:
         res = np.empty((4, len(steps), len(taus)))
         for i, (dt, data) in enumerate(steps):
             exp_terms = np.exp(-np.outer(1. / taus, dt))
-            Q = np.linalg.qr(np.column_stack((np.ones_like(dt), dt)))[0]
-            x = exp_terms - np.matmul(np.matmul(exp_terms, Q), Q.T)
-            y = data - np.matmul(Q, np.matmul(Q.T, data))
+            x = self._detrend(dt, exp_terms)
+            y = self._detrend(dt, data)
             res[0, i] = np.sum(x * x, axis=1)
             res[1, i] = np.matmul(x, y)
             res[2, i] = np.sum(y * y)
@@ -732,10 +741,7 @@ class StepResponseTest:
         # Once more without the samples that are far off the first fit
         resids = []
         for dt, data in steps:
-            X = np.column_stack((np.ones_like(dt), dt))
-            y = data - B * np.exp(-dt / tau)
-            resids.append(y - np.matmul(X, np.linalg.lstsq(
-                X, y, rcond=None)[0]))
+            resids.append(self._detrend(dt, data - B * np.exp(-dt / tau)))
         limit = self.JOINT_CLIP * 1.4826 * np.median(
             np.abs(np.concatenate(resids)))
         steps = [(dt[np.abs(e) <= limit], data[np.abs(e) <= limit])
