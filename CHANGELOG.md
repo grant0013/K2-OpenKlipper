@@ -7,6 +7,10 @@
   message of under 1 ms, with nothing else able to run. The safety watch asks
   X and Y every 3 s during a print, so its waits added up. Thanks
   @mylife4aiurr, whose log named it.
+- **Extruder motor messages go out once.** Klipper asked again after 10 ms
+  without an answer, but the nozzle board may take 50 ms, so the motor got
+  many of them twice or more, and the log filled with unexpected replies
+  (a fifth of a day's log on one K2).
 - **Saving small files no longer holds up Klipper.** `/mnt/UDISK` waits for
   the flash on every write. Klipper did those itself: 0.44 s each time the
   tool map changed (the whole filament library was written again), up to

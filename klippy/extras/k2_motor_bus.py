@@ -422,7 +422,12 @@ class K2MotorBus:
         self.e_send = self.e_mcu.lookup_query_command(
             "transparent_send oid=%c write=%*s timeout_ms=%u",
             "transparent_response oid=%c read=%*s", oid=self.e_oid,
-            cq=self.e_mcu.alloc_command_queue())
+            cq=self.e_mcu.alloc_command_queue(),
+            # The bridge answers only when the motor did or its timeout_ms
+            # (up to 50) is over. A normal query is sent again after 10 ms
+            # without an answer, so the motor got the frame twice or more and
+            # the extra replies came in while nobody waited for them
+            is_async=True)
 
     def _build_pin_config(self, chip):
         chip['set'] = chip['mcu'].lookup_command(

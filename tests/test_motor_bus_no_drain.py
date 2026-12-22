@@ -88,5 +88,24 @@ class NoDrain(unittest.TestCase):
         self.assertAlmostEqual(bus.reactor.now - start, .2, places=2)
 
 
+class ExtruderQuery(unittest.TestCase):
+    def test_a_slow_answer_is_not_asked_for_again(self):
+        # A normal Klipper query repeats itself after 10 ms; the bridge may
+        # take 50, and the motor then got the same frame several times
+        calls = []
+
+        class Mcu:
+            def alloc_command_queue(self):
+                return 'q'
+
+            def lookup_query_command(self, *a, **kw):
+                calls.append(kw)
+
+        bus = BUS.K2MotorBus.__new__(BUS.K2MotorBus)
+        bus.e_mcu, bus.e_oid = Mcu(), 5
+        bus._build_config()
+        self.assertTrue(calls[0]['is_async'])
+
+
 if __name__ == "__main__":
     unittest.main()
