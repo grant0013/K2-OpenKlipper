@@ -11,6 +11,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import json, logging, os, re, threading, time, urllib.request
+from .hark_file_writer import lookup_writer
 
 # A-D are the CFS slots; E is the external spool on the rear holder, used
 # when the printer has no CFS (k2_cfs fitted False)
@@ -175,8 +176,8 @@ class SharedList(list):
     status of an object each time a macro names it; the filament library
     (about 250 KB) took 0.24 s per copy on the K2's own computer, twice for
     every M106, and the print ran out of queued moves ("Stepper too far in
-    past", 2026-12-17). get_status makes a new one each time, so a change is
-    still seen by subscribers."""
+    past", 2026-12-17). A changed library gets a new list, so subscribers still
+    see the change."""
     def __deepcopy__(self, memo):
         return self
 
@@ -192,8 +193,10 @@ class HarkCfsSlots:
             'creality_dir', '/mnt/UDISK/creality/userdata/box')
         self.moonraker_url = config.get(
             'moonraker_url', 'http://127.0.0.1:7126').rstrip('/')
+        self.writer = lookup_writer(self.printer)
         self.materials = []
         self.library = {}
+        self._library_changed()
         self.slots = {}
         self.revision = 0
         # Reel flow on/off (saved), a per-print override from
@@ -305,6 +308,7 @@ class HarkCfsSlots:
             self.slots = {s: dict(EMPTY, **data['slots'].get(s, {}))
                           for s in SLOTS}
             self.library = {f['id']: f for f in data.get('library', [])}
+            self._library_changed()
             self.revision = int(data.get('revision', 0))
             self.reel_flow = bool(
                 data.get('settings', {}).get('reel_flow', True))
@@ -334,35 +338,49 @@ class HarkCfsSlots:
         # revision stays and OrcaSlicer's lanes are not posted again
         if slots_changed:
             self.revision += 1
-        tmp = self.store_path + '.tmp'
-        try:
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump({'revision': self.revision, 'slots': self.slots,
-                           'library': list(self.library.values()),
+        # The library is nearly all of the file (290 KB on a K2) and seldom
+        # changes: turning it into text on every tool map change stopped
+        # klippy for 0.25 s, and writing it for another 0.2 s
+        if self._library_text is None:
+            self._library_text = json.dumps(list(self.library.values()),
+                                            sort_keys=True)
+        rest = json.dumps({'revision': self.revision, 'slots': self.slots,
                            'settings': {'reel_flow': self.reel_flow},
                            'tool_map': {'map': self.tool_map,
                                         'file': self.tool_map_file}},
-                          f, indent=2, sort_keys=True)
-            os.replace(tmp, self.store_path)
-        except OSError as exc:
-            # A full or read-only disk must not shut Klipper down (this also
-            # runs from timers and mid-print commands)
-            logging.exception("hark_cfs_slots: could not save %s",
-                              self.store_path)
-            self.gcode.respond_raw(
-                "!! Could not save the CFS slot records (%s): this change"
-                " is lost at the next restart" % (exc,))
+                          sort_keys=True)
+        self.writer.write(self.store_path, '{"library": %s,\n%s\n' % (
+            self._library_text, rest[1:]), self._save_failed)
         if slots_changed:
             self._publish_lanes()
+
+    def _save_failed(self, exc):
+        # On the writer's thread. A full or read-only disk must not shut
+        # Klipper down, but the user has to know
+        self.reactor.register_async_callback(
+            lambda e: self.gcode.respond_raw(
+                "!! Could not save the CFS slot records (%s): this change"
+                " is lost at the next restart" % (exc,)))
+
+    def _library_changed(self):
+        # Profiles are replaced whole, never edited in place, so what was
+        # made from them holds until the next call
+        self._library_text = None
+        self._library_status = None
 
     def get_status(self, eventtime):
         # Klipper sends subscribers only the fields whose value changed since
         # the last report, comparing against the object it was given before.
         # Return copies so in-place edits are seen as changes. The static
         # 'materials' list is therefore sent once.
+        # The library is hundreds of profiles, copied and compared 4 times a
+        # second for the touchscreen: made new only when it changed.
+        if self._library_status is None:
+            self._library_status = SharedList(
+                dict(f) for f in self.library.values())
         tools = self.tool_slots(eventtime)
         return {'slots': {k: dict(v) for k, v in self.slots.items()},
-                'library': SharedList(dict(f) for f in self.library.values()),
+                'library': self._library_status,
                 'revision': self.revision,
                 'materials': SharedList(self.materials),
                 'reel_flow': self.reel_flow,
@@ -978,6 +996,7 @@ class HarkCfsSlots:
         if not fil.get('type'):
             raise gcmd.error("TYPE is required")
         self.library[fid] = fil
+        self._library_changed()
         # Slots using this profile pick up its new settings; keep each
         # slot's own spool colour.
         for slot, rec in self.slots.items():
@@ -992,6 +1011,7 @@ class HarkCfsSlots:
         if fid not in self.library:
             raise gcmd.error("No custom filament with id '%s'" % fid)
         name = self.library.pop(fid)['name']
+        self._library_changed()
         self._save()
         gcmd.respond_info("Filament deleted: %s" % name)
 

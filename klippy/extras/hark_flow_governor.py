@@ -61,6 +61,8 @@ import math
 import os
 import time
 
+from .hark_file_writer import lookup_writer
+
 MODES = ('off', 'watch', 'act')
 # Commanded filament speed under this (mm/s) counts as not extruding
 REST_SPEED = 0.02
@@ -216,6 +218,7 @@ class GovernorCore:
 class HarkFlowGovernor:
     def __init__(self, config):
         self.printer = config.get_printer()
+        self.writer = lookup_writer(self.printer)
         self.reactor = self.printer.get_reactor()
         self.gcode = self.printer.lookup_object('gcode')
         self.poll_interval = config.getfloat('poll_interval', 0.5,
@@ -440,6 +443,7 @@ class HarkFlowGovernor:
                          " %d dropped) -> %s", len(rows), self.misses,
                          self.dropped, path)
         except OSError:
+            # Only the folder is made here; the writer logs its own errors
             logging.exception("hark_flow_governor: log not written")
 
     def _log_dir(self):
@@ -452,13 +456,20 @@ class HarkFlowGovernor:
         log_dir = self._log_dir()
         os.makedirs(log_dir, exist_ok=True)
         path = os.path.join(log_dir, 'flowgov_%s.csv' % (stamp,))
-        with open(path, 'w') as f:
-            f.write("print_time,flow,xy_speed,iq,max_flow\n")
-            for print_time, flow, xy_speed, iq, cap in rows:
-                f.write("%.3f,%.3f,%.1f,%s,%.1f\n" % (
-                    print_time, flow, xy_speed,
-                    '' if iq is None else "%.4f" % iq, cap))
+        # A long print has 50,000 rows: 2.5 s of klippy when done here
+        self.writer.write(path, lambda: self._log_pieces(rows))
         return path
+
+    def _log_pieces(self, rows):
+        # On the writer's thread. The short sleeps leave the processor to
+        # the end of the print, which is running meanwhile
+        yield "print_time,flow,xy_speed,iq,max_flow\n"
+        for i in range(0, len(rows), 250):
+            yield ''.join("%.3f,%.3f,%.1f,%s,%.1f\n" % (
+                print_time, flow, xy_speed,
+                '' if iq is None else "%.4f" % iq, cap)
+                for print_time, flow, xy_speed, iq, cap in rows[i:i+250])
+            time.sleep(.005)
 
     # --- gcode and status ---
     def cmd_FLOW_GOVERNOR(self, gcmd):

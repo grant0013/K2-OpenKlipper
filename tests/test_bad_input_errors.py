@@ -97,11 +97,18 @@ class SlotStoreTest(unittest.TestCase):
         slots = cls.__new__(cls)
         slots.store_path = tempfile.mkdtemp() + "/missing/slots.json"
         slots.revision, slots.slots, slots.library = 1, {}, {}
+        slots.reel_flow = True
         slots.tool_map, slots.tool_map_file = {}, ''
+        slots._library_changed()
+        slots.writer = importlib.import_module(
+            "extras.hark_file_writer").FileWriter()
+        slots.reactor = types.SimpleNamespace(
+            register_async_callback=lambda cb: cb(0.))
         raw, lanes = [], []
         slots.gcode = types.SimpleNamespace(respond_raw=raw.append)
         slots._publish_lanes = lambda: lanes.append(1)
         slots._save()
+        slots.writer.close()
         self.assertIn("Could not save", raw[0])
         self.assertEqual(lanes, [1])
 

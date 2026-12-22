@@ -106,6 +106,12 @@ class FakePrinter:
     def lookup_object(self, name, default=None):
         return self.objects.get(name, default)
 
+    def add_object(self, name, obj):
+        self.objects[name] = obj
+        if name == 'hark_file_writer':
+            # A closed writer writes at once, so the tests can read back
+            obj.close()
+
     def register_event_handler(self, event, fn):
         self.handlers.setdefault(event, []).append(fn)
 

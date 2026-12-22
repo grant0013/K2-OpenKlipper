@@ -2,16 +2,14 @@
 Klipper deep-copies an object's status for every macro that reads it, and on
 the K2's own computer that took 0.24 s for each M106."""
 import copy
-import importlib.util
+import importlib
 import json
 import pathlib
+import sys
 import unittest
 
-PATH = pathlib.Path(__file__).parents[1] / "klippy" / "extras" / \
-    "hark_cfs_slots.py"
-spec = importlib.util.spec_from_file_location("hark_cfs_slots", PATH)
-hs = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(hs)
+sys.path.insert(0, str(pathlib.Path(__file__).parents[1] / "klippy"))
+hs = importlib.import_module("extras.hark_cfs_slots")
 
 
 class Slots(hs.HarkCfsSlots):
@@ -20,6 +18,7 @@ class Slots(hs.HarkCfsSlots):
         self.slots = {"A": {"name": "PETG", "bed_temp": 70}}
         self.library = {"a": {"id": "a", "name": "One"},
                         "b": {"id": "b", "name": "Two"}}
+        self._library_changed()
         self.materials = [{"id": "m", "name": "Generic"}]
         self.revision = 1
         self.reel_flow = self.reel_flow_print = self.flow_applied = None
@@ -55,7 +54,9 @@ class SharedLibrary(unittest.TestCase):
         before = self.obj.get_status(0.)
         self.assertEqual(before["library"],
                          self.obj.get_status(1.)["library"])
-        self.obj.library["a"]["name"] = "Changed"
+        # As CFS_FILAMENT_SAVE does: the whole profile is replaced
+        self.obj.library["a"] = dict(self.obj.library["a"], name="Changed")
+        self.obj._library_changed()
         after = self.obj.get_status(2.)
         self.assertNotEqual(before["library"], after["library"])
         self.assertEqual(before["library"][0]["name"], "One")

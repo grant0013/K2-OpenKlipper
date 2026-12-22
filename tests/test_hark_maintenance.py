@@ -1,12 +1,10 @@
-import importlib.util
+import importlib
 import pathlib
+import sys
 import unittest
 
-PATH = pathlib.Path(__file__).parents[1] / "klippy" / "extras" / \
-    "hark_maintenance.py"
-spec = importlib.util.spec_from_file_location("hark_maintenance", PATH)
-hm = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(hm)
+sys.path.insert(0, str(pathlib.Path(__file__).parents[1] / "klippy"))
+hm = importlib.import_module("extras.hark_maintenance")
 
 
 class ProgressTest(unittest.TestCase):

@@ -7,6 +7,15 @@
   message of under 1 ms, with nothing else able to run. The safety watch asks
   X and Y every 3 s during a print, so its waits added up. Thanks
   @mylife4aiurr, whose log named it.
+- **Saving small files no longer holds up Klipper.** `/mnt/UDISK` waits for
+  the flash on every write. Klipper did those itself: 0.44 s each time the
+  tool map changed (the whole filament library was written again), up to
+  0.2 s for the maintenance counters every 30 s of a print, and up to 2.6 s
+  for the flow governor's log at the end of a long one. A thread does them
+  now (`hark_file_writer.py`), and a restart waits until it is done.
+- **Each look at the CFS slots is cheaper.** The filament library was copied
+  and compared several times a second for the touchscreen. It is now made
+  new only when it changes.
 - **A pressure advance result from one direction only is not saved (#23).**
   The step test measures the flow speeding up and slowing down. When only one
   gave a result, `SAVE=1` kept it as if both had agreed.

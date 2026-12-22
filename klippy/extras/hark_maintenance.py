@@ -24,6 +24,8 @@ import logging
 import math
 import os
 
+from .hark_file_writer import lookup_writer
+
 # name: (unit, stock threshold, label)
 ITEMS = {
     'shaper_calibrate': ('hours', 500., "Input shaper calibration"),
@@ -72,6 +74,7 @@ class HarkMaintenance:
             os.path.join(os.path.dirname(config_file)
                          or '/mnt/UDISK/printer_data_mainline/config',
                          'hark_maintenance.json'))
+        self.writer = lookup_writer(self.printer)
         self.state = self._load()
         self.print_stats = self.printer.load_object(config, 'print_stats')
         self.cfs = None
@@ -100,14 +103,7 @@ class HarkMaintenance:
                 'items': {}}
 
     def _save(self):
-        try:
-            tmp = self.path + '.tmp'
-            with open(tmp, 'w') as f:
-                json.dump(self.state, f, indent=1)
-            os.replace(tmp, self.path)
-        except OSError:
-            logging.exception("hark_maintenance: could not write %s",
-                              self.path)
+        self.writer.write(self.path, json.dumps(self.state, indent=1))
 
     def _ready(self):
         self.cfs = self.printer.lookup_object('k2_cfs', None)
