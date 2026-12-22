@@ -2195,6 +2195,9 @@ class Screen:
             elif res.get("reason") == "implausible":
                 notes = ["%.3f is outside the expected range" % (
                     res.get("fitted") or 0), "the slot keeps its value"]
+            elif res.get("reason") == "one_sided":
+                notes = ["Only half of the test gave a result",
+                         "the slot keeps its value"]
             else:
                 notes = ["No result from the gauge", "the slot keeps its value"]
         elif good:

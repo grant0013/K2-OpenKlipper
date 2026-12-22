@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Motor and CFS messages no longer hold up Klipper (#24).** After each one
+  Klipper waited in the kernel until it was sent: 20-30 ms on a K2 for a
+  message of under 1 ms, with nothing else able to run. The safety watch asks
+  X and Y every 3 s during a print, so its waits added up. Thanks
+  @mylife4aiurr, whose log named it.
+- **A pressure advance result from one direction only is not saved (#23).**
+  The step test measures the flow speeding up and slowing down. When only one
+  gave a result, `SAVE=1` kept it as if both had agreed.
 - **The pressure advance test uses every step** (#23). The nozzle gauge reads
   in bursts, about a third of the time, and the test threw out each step
   that missed the start of its decay. On a K2 Plus that was 9 of 10 fast

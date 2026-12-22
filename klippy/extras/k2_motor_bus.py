@@ -399,8 +399,10 @@ class K2MotorBus:
                 if attempt:
                     self.bus_errors['retries'] += 1
                 self.ser.reset_input_buffer()
+                # No flush() here: it waits for the last bit in the kernel,
+                # which sleeps 20-30 ms on the K2 (100 Hz tick) for a frame
+                # that takes 0.4 ms, and nothing else in klippy can run then
                 self.ser.write(frame)
-                self.ser.flush()
                 resp = self._read_frame(timeout, read_len, match)
                 if resp or not retry:
                     break
