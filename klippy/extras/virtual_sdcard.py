@@ -305,6 +305,7 @@ class VirtualSD:
         partial_input = ""
         lines = []
         error_message = finished_file = None
+        start_cancelled = False
         while not self.must_pause_work:
             if not lines:
                 # Read more data
@@ -344,6 +345,10 @@ class VirtualSD:
             try:
                 self.gcode.run_script(line)
             except self.gcode.error as e:
+                if getattr(e, 'start_cancelled', False):
+                    # The CANCEL_PRINT waiting for the mutex does the rest
+                    start_cancelled = True
+                    break
                 error_message = str(e)
                 try:
                     self.gcode.run_script(self.on_error_gcode.render())
@@ -368,7 +373,12 @@ class VirtualSD:
         logging.info("Exiting SD card print (position %d)", self.file_position)
         self.work_timer = None
         self.cmd_from_sd = False
-        if error_message is not None:
+        if start_cancelled:
+            # As do_cancel(), before that CANCEL_PRINT gets to run
+            finished_file, self.current_file = self.current_file, None
+            self.file_position = self.file_size = 0
+            self.print_stats.note_cancel()
+        elif error_message is not None:
             self.print_stats.note_error(error_message)
         elif self.current_file is not None:
             self.print_stats.note_pause()

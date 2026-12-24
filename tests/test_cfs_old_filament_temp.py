@@ -47,6 +47,9 @@ class FakeGcode:
     def respond_info(self, msg):
         pass
 
+    def check_start_cancel(self):
+        pass
+
     def create_gcode_command(self, name, line, params):
         return Cmd(params)
 
@@ -140,6 +143,30 @@ class OldFilamentTempTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.start(cfs, 'C')
         self.assertEqual(cfs.gcode.scripts[-1], "M104 S220.0")
+
+    # CANCEL_PRINT during the load of a print start (issue 44)
+    def test_a_cancelled_start_loads_but_does_not_purge(self):
+        class Cancelled(Exception):
+            pass
+
+        def cancelled():
+            raise Cancelled()
+        cfs = make_cfs(220., 'A')
+        cfs.gcode.check_start_cancel = cancelled
+        stopped = []
+        cfs._best_effort_stop = stopped.append
+        with self.assertRaises(Cancelled):
+            self.start(cfs, 'C')
+        self.assertIn('load', cfs.calls)
+        self.assertNotIn('purge', cfs.calls)
+        self.assertEqual(stopped, [cfs.SLOT_MASKS['C']])
+        self.assertFalse(cfs.print_start_transaction)
+        # A slot loaded from the screen is not a print start
+        cfs = make_cfs(220., 'A')
+        cfs.gcode.check_start_cancel = cancelled
+        cfs._load_and_purge(Cmd({'SLOT': 'C', 'CONFIRM': '1'}),
+                            'CFS_CHANGE_SLOT')
+        self.assertIn('purge', cfs.calls)
 
 
 if __name__ == '__main__':

@@ -73,8 +73,9 @@ class TemplateWrapper:
                 self.name, traceback.format_exception_only(type(e), e)[-1])
             logging.exception(msg)
             raise self.gcode.error(msg)
-    def run_gcode_from_command(self, context=None):
-        self.gcode.run_script_from_command(self.render(context))
+    def run_gcode_from_command(self, context=None, in_macro=False):
+        self.gcode.run_script_from_command(self.render(context),
+                                           in_macro=in_macro)
 
 # Main gcode macro template tracking
 class PrinterGCodeMacro:
@@ -189,15 +190,22 @@ class GCodeMacro:
     def cmd(self, gcmd):
         if self.in_script:
             raise gcmd.error("Macro %s called recursively" % (self.alias,))
+        # A cancel can stop START_PRINT, and macros called from its lines
+        is_start = self.alias == 'START_PRINT'
+        in_macro = is_start or self.gcode.from_macro
         kwparams = dict(self.variables)
         kwparams.update(self.template.create_template_context())
         kwparams['params'] = gcmd.get_command_parameters()
         kwparams['rawparams'] = gcmd.get_raw_command_parameters()
         self.in_script = True
+        if is_start:
+            self.gcode.note_start(True)
         try:
-            self.template.run_gcode_from_command(kwparams)
+            self.template.run_gcode_from_command(kwparams, in_macro=in_macro)
         finally:
             self.in_script = False
+            if is_start:
+                self.gcode.note_start(False)
 
 def load_config_prefix(config):
     return GCodeMacro(config)

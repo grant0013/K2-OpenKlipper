@@ -528,6 +528,8 @@ class ProbePointsHelper:
                 self._lower_after_first_travel()
             probe_session.run_probe(gcmd)
             probe_num += 1
+            # CANCEL_PRINT during START_PRINT: stop between two points
+            self.gcode.check_start_cancel()
         probe_session.end_probe_session()
     def _manual_probe_start(self):
         self._raise_tool(not self.manual_results)

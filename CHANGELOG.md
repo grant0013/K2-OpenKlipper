@@ -138,6 +138,15 @@ measured.
   later as the board needs. Seen on a K2 on 20 Dec, on a fast Benchy, and
   repeated and fixed on a test bench; not printed on a K2 yet. You may see a
   short pause at such a spot.
+- **Cancel works while a print is starting (#44).** Klipper runs `START_PRINT`
+  as one command, so a cancel used to wait minutes for all of it, and only an
+  emergency stop was quicker. Now the start stops at its next step and the
+  normal cancel follows: heaters off, lift, park. Heating stops within about a
+  second, and the bed mesh and the K2 Plus's Z tilt after the point they are
+  on. A step that must not be cut short is finished first: homing, a CFS load
+  (the rest of its purge is left out, then the nozzle is wiped), the max flow
+  test (about 20 s) and the pressure advance test (about 90 s). Tested on a
+  K2 with the CFS, not yet on a K2 Plus. Thanks @mylife4aiurr for the report.
 
 ## v0.4.27-alpha.1 (2026-12-20)
 
