@@ -4073,6 +4073,10 @@ class K2CFS:
                 self._ensure_purge_position(gcmd)
                 self._load_with_retries(gcmd)
 
+            if command == "CFS_PRINT_START":
+                # Cancelled during the load: no purge. The slot stays loaded,
+                # as after any cancel, and the next start purges it
+                self.gcode.check_start_cancel()
             self.cmd_CFS_PURGE(gcmd)
         except Exception as exc:
             self._best_effort_stop(mask)

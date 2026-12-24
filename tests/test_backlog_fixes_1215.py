@@ -14,6 +14,7 @@ import pathlib
 import re
 import sys
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT / "klippy"))
@@ -171,7 +172,7 @@ def run_mesh(first_move_z):
     class Printer:
         def lookup_object(self, name, default=None):
             return {'toolhead': toolhead, 'probe': Probe(),
-                    'gcode': None}.get(name, default)
+                    'gcode': mock.Mock()}.get(name, default)
 
     cfg = FakeConfig(horizontal_move_z=1, speed=150,
                      **({'first_move_z': first_move_z}
