@@ -3230,9 +3230,8 @@ class K2CFS:
         # colour. Later blocks first push back the previous retract.
         rate = speed * 60.
         retract = self.purge_retract_length
-        scripts = []
+        blocks = []
         for index, chunk in enumerate(segments):
-            final = index == len(segments) - 1
             lines = ["M83", "M106 S%d" % flush_fan]
             if change and index == 0 and chunk > 36.:
                 rest = chunk - 36.
@@ -3247,7 +3246,7 @@ class K2CFS:
                                  % (chunk * .18 + (pre if not pulse else 0.),
                                     rate))
                     lines.append("G1 E%.3f F60" % (chunk * .02))
-            lines.append("M400")
+            pushes, lines = lines, ["M400"]
             if self.purge_cool_time:
                 lines.extend([
                     "M106 S%d" % round(self.purge_cool_fan * 255.),
@@ -3257,8 +3256,7 @@ class K2CFS:
             if retract:
                 lines.append("G1 E-%.3f F%.3f"
                              % (retract, self.purge_retract_speed * 60.))
-            scripts.append("\n".join(lines))
-            scripts.append(self._purge_wipe_script(final))
+            blocks.append((pushes, "\n".join(lines)))
         toolhead = self.printer.lookup_object('toolhead')
         fans_before = self._fan_speeds()
         prior_accel = toolhead.get_status(0.).get('max_accel')
@@ -3273,9 +3271,20 @@ class K2CFS:
             accel_changed = True
             self.gcode.run_script_from_command(
                 "SET_VELOCITY_LIMIT ACCEL=%.3f" % self.clean_accel)
-            for script in scripts:
-                self.gcode.run_script_from_command(script)
+            for index, (pushes, finish) in enumerate(blocks):
+                self.gcode.check_start_cancel()
+                for push in pushes:
+                    # CANCEL_PRINT during START_PRINT: leave out the rest,
+                    # but still cool, retract and wipe the strand off
+                    if not self.gcode.start_cancel:
+                        self.gcode.run_script_from_command(push)
+                self.gcode.run_script_from_command(finish)
+                self.gcode.run_script_from_command(self._purge_wipe_script(
+                    index == len(blocks) - 1 or self.gcode.start_cancel))
+            self.gcode.check_start_cancel()
         except Exception as exc:
+            if getattr(exc, 'start_cancelled', False):
+                raise
             raise gcmd.error("CFS purge failed: %s" % exc)
         finally:
             self._set_fans(fans_before)
@@ -4073,6 +4082,10 @@ class K2CFS:
                 self._ensure_purge_position(gcmd)
                 self._load_with_retries(gcmd)
 
+            if command == "CFS_PRINT_START":
+                # Cancelled during the load: no purge. The slot stays loaded,
+                # as after any cancel, and the next start purges it
+                self.gcode.check_start_cancel()
             self.cmd_CFS_PURGE(gcmd)
         except Exception as exc:
             self._best_effort_stop(mask)

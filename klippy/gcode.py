@@ -8,6 +8,10 @@ import os, re, logging, collections, shlex, operator
 class CommandError(Exception):
     pass
 
+# CANCEL_PRINT arrived while START_PRINT was running: unwinds the macro
+class StartCancelled(CommandError):
+    start_cancelled = True
+
 # Custom "tuple" class for coordinates - add easy access to x, y, z components
 class Coord(tuple):
     __slots__ = ()
@@ -113,6 +117,9 @@ class GCodeDispatch:
         self.base_gcode_handlers = self.gcode_handlers = {}
         self.ready_gcode_handlers = {}
         self.mux_commands = {}
+        # Cancelling a running START_PRINT (see request_start_cancel)
+        self.in_start = self.start_cancel = False
+        self.from_macro = False
         self.gcode_help = {}
         self.status_commands = {}
         # Register commands needed before config file is loaded
@@ -199,8 +206,10 @@ class GCodeDispatch:
         self._respond_state("Ready")
     # Parse input into commands
     args_r = re.compile('([A-Z_]+|[A-Z*])')
-    def _process_commands(self, commands, need_ack=True):
+    def _process_commands(self, commands, need_ack=True, in_macro=False):
         for line in commands:
+            if in_macro:
+                self.check_start_cancel()
             # Ignore comments and leading/trailing spaces
             line = origline = line.strip()
             cpos = line.find(';')
@@ -219,8 +228,14 @@ class GCodeDispatch:
             gcmd = GCodeCommand(self, cmd, origline, params, need_ack)
             # Invoke handler for command
             handler = self.gcode_handlers.get(cmd, self.cmd_default)
+            self.from_macro = in_macro
             try:
                 handler(gcmd)
+            except StartCancelled:
+                # Not a fault: clean up as after an error, without the "!!"
+                self.printer.send_event("gcode:command_error")
+                if not need_ack:
+                    raise
             except self.error as e:
                 self._respond_error(str(e))
                 self.printer.send_event("gcode:command_error")
@@ -234,9 +249,30 @@ class GCodeDispatch:
                 if not need_ack:
                     raise
             gcmd.ack()
-    def run_script_from_command(self, script):
-        self._process_commands(script.split('\n'), need_ack=False)
+    def run_script_from_command(self, script, in_macro=False):
+        self._process_commands(script.split('\n'), need_ack=False,
+                               in_macro=in_macro)
+    # Klipper runs START_PRINT as one command, so a CANCEL_PRINT used to wait
+    # minutes for its end. Now START_PRINT stops at its next command, and the
+    # CANCEL_PRINT waiting behind it runs as usual. Only the lines of
+    # START_PRINT and of the macros it calls are stopping points (in_macro):
+    # a command written in Python, and any script that command runs, is
+    # finished first, so homing, a CFS load or a cleanup is never cut short.
+    # Long commands call check_start_cancel() where they can safely stop.
+    def request_start_cancel(self):
+        if self.in_start and not self.start_cancel:
+            self.start_cancel = True
+            self.respond_info("Cancelling: the print start stops at its"
+                              " next step")
+    def check_start_cancel(self):
+        if self.start_cancel:
+            raise StartCancelled("Print start cancelled")
+    def note_start(self, running):
+        self.in_start = running
+        self.start_cancel = False
     def run_script(self, script):
+        if self.in_start and script.split(None, 1)[:1] == ['CANCEL_PRINT']:
+            self.request_start_cancel()
         with self.mutex:
             self._process_commands(script.split('\n'), need_ack=False)
     def get_mutex(self):
