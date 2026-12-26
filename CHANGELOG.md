@@ -7,10 +7,10 @@
   New installs now print the flow the file was sliced with, as with
   temperatures since v0.4.27-alpha.1 (#43). `REEL_FLOW ENABLE=1`, or **Reel's
   calibrated** under **Flow** in the touchscreen's settings, turns it on and
-  is remembered. **Printers that already have a saved setting keep it, and it
-  was saved as on even if you never chose it**: run `REEL_FLOW` to see it and
-  `REEL_FLOW ENABLE=0` to turn it off. After a flow test print, the printer
-  now says when the result will not be used.
+  is remembered. **The update also turns it off once on printers that already
+  had it on**, because it was saved as on even if you never chose it. The next
+  print start says so in the console. After a flow test print, the printer now
+  says when the result will not be used.
 
 ## v0.4.27-alpha.1 (2026-12-20)
 

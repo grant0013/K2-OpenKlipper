@@ -202,6 +202,9 @@ class HarkCfsSlots:
         self.reel_flow = False
         self.reel_flow_print = None
         self.flow_applied = None
+        # True after the update switched a saved "on" off, until a print
+        # start has said so
+        self.reel_flow_notice = False
         self._sliced = (None, None, [])
         # CFS_TOOL_MAP: tool -> slot set for the next print, and the file it
         # was set for ('' = whatever prints next)
@@ -308,8 +311,14 @@ class HarkCfsSlots:
                           for s in SLOTS}
             self.library = {f['id']: f for f in data.get('library', [])}
             self.revision = int(data.get('revision', 0))
-            self.reel_flow = bool(
-                data.get('settings', {}).get('reel_flow', False))
+            settings = data.get('settings', {})
+            self.reel_flow = bool(settings.get('reel_flow', False))
+            self.reel_flow_notice = bool(
+                settings.get('reel_flow_notice', False))
+            # "On" used to be the default and every save wrote it, so
+            # without the notice key (older versions) nobody may have chosen
+            # it: off once. REEL_FLOW ENABLE=1 then stays on (#52).
+            reset_flow = self.reel_flow and 'reel_flow_notice' not in settings
             tm = data.get('tool_map') or {}
             self.tool_map = {t: v for t, v in (tm.get('map') or {}).items()
                              if t in TOOLS and v in map_targets()}
@@ -318,6 +327,11 @@ class HarkCfsSlots:
             self.slots = self._seed_from_creality()
             self._save()
             return
+        if reset_flow:
+            self.reel_flow = False
+            self.reel_flow_notice = True
+            logging.info("hark_cfs_slots: saved reel flow switched off once")
+            self._save(slots_changed=False)
         # Slots saved before filament settings existed: fill them in from
         # the matching profile once.
         upgraded = False
@@ -341,7 +355,9 @@ class HarkCfsSlots:
             with open(tmp, 'w', encoding='utf-8') as f:
                 json.dump({'revision': self.revision, 'slots': self.slots,
                            'library': list(self.library.values()),
-                           'settings': {'reel_flow': self.reel_flow},
+                           'settings': {
+                               'reel_flow': self.reel_flow,
+                               'reel_flow_notice': self.reel_flow_notice},
                            'tool_map': {'map': self.tool_map,
                                         'file': self.tool_map_file}},
                           f, indent=2, sort_keys=True)
@@ -876,6 +892,13 @@ class HarkCfsSlots:
             return
         if not self.reel_flow_on():
             self._clear_flow()
+            if self.reel_flow_notice:
+                self.reel_flow_notice = False
+                self._save(slots_changed=False)
+                gcmd.respond_info(
+                    "Reel flow is now off by default, so files print with "
+                    "the slicer's flow. To print with each reel's saved flow "
+                    "ratio again: REEL_FLOW ENABLE=1")
             return
         reel = (rec.get('flow_ratio') or 0) if rec.get('loaded') else 0
         flows = self._sliced_flows(path)
@@ -932,6 +955,7 @@ class HarkCfsSlots:
         else:
             self.reel_flow = bool(enable)
             self.reel_flow_print = None
+            self.reel_flow_notice = False
             self._save()
             gcmd.respond_info(
                 "Reel flow %s: %s" % ("on" if enable else "off",
