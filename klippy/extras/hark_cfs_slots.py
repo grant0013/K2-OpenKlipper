@@ -196,9 +196,10 @@ class HarkCfsSlots:
         self.library = {}
         self.slots = {}
         self.revision = 0
-        # Reel flow on/off (saved), a per-print override from
+        # Reel flow on/off (saved; off unless turned on, so files print as
+        # sliced, #43 and #52), a per-print override from
         # REEL_FLOW ... PRINT=1 (None = none), and the correction in force
-        self.reel_flow = True
+        self.reel_flow = False
         self.reel_flow_print = None
         self.flow_applied = None
         self._sliced = (None, None, [])
@@ -229,7 +230,8 @@ class HarkCfsSlots:
                 ('CFS_SLOT_CLEAR', "Mark a CFS slot as empty: SLOT="),
                 ('CFS_SLOT_APPLY', "Apply a slot's pressure advance: SLOT="),
                 ('REEL_FLOW', "Print with each reel's flow ratio (M221 "
-                              "against the sliced one): ENABLE=0|1 "
+                              "against the sliced one; off by default): "
+                              "ENABLE=0|1 "
                               "[PRINT=1 for this print only]"),
                 ('CFS_SLOTS_CLOSE', "Close the CFS slot dialog"),
                 ('CFS_SLOT_MENU', "Show what a CFS slot can do: SLOT="),
@@ -307,7 +309,7 @@ class HarkCfsSlots:
             self.library = {f['id']: f for f in data.get('library', [])}
             self.revision = int(data.get('revision', 0))
             self.reel_flow = bool(
-                data.get('settings', {}).get('reel_flow', True))
+                data.get('settings', {}).get('reel_flow', False))
             tm = data.get('tool_map') or {}
             self.tool_map = {t: v for t, v in (tm.get('map') or {}).items()
                              if t in TOOLS and v in map_targets()}

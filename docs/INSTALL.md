@@ -174,6 +174,12 @@ printer: Orca uses its preset's values when it slices, and the printer applies
 the slot's pressure advance at print start. Without a CFS, the rear spool
 syncs as slot 1.
 
+The slot's flow ratio is not used unless you ask for it: files print with the
+flow they were sliced with. To print with each slot's saved flow ratio
+instead, run `REEL_FLOW ENABLE=1`, or pick **Reel's calibrated** under **Flow**
+in the touchscreen's settings. It is remembered; `REEL_FLOW ENABLE=0` or
+**Slicer's** turns it off, and `REEL_FLOW` alone says which is in use.
+
 If Orca shows empty slots, set the slots on the printer first. If Orca cannot
 connect after a restart of Orca, check the address in **Connection** still
 ends in `:7126` (older Orca versions dropped the port after the first

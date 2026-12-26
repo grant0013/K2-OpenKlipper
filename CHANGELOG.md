@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Reel flow is off by default (#52, thanks @mylife4aiurr).** A slot's saved
+  flow ratio replaced the slicer's, so a file sliced at 0.945 printed at 0.95.
+  New installs now print the flow the file was sliced with, as with
+  temperatures since v0.4.27-alpha.1 (#43). `REEL_FLOW ENABLE=1`, or **Reel's
+  calibrated** under **Flow** in the touchscreen's settings, turns it on and
+  is remembered. **Printers that already have a saved setting keep it, and it
+  was saved as on even if you never chose it**: run `REEL_FLOW` to see it and
+  `REEL_FLOW ENABLE=0` to turn it off. After a flow test print, the printer
+  now says when the result will not be used.
+
 ## v0.4.27-alpha.1 (2026-12-20)
 
 RELEASE-NOTES-v0.4.27-alpha.1.md has the short version.

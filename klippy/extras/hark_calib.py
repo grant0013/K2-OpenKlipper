@@ -372,6 +372,13 @@ class HarkCalib:
         self.gcode.respond_raw('// action:prompt_end')
         gcmd.respond_info("Slot %s %s set to %s"
                           % (slot, what, self._fmt(kind, value)))
+        slots = self.printer.lookup_object('hark_cfs_slots', None)
+        if kind == 'flow' and slots is not None and not slots.reel_flow_on():
+            gcmd.respond_info(
+                "Files still print with the slicer's flow ratio: put %s in "
+                "your slicer's filament profile, or run REEL_FLOW ENABLE=1 "
+                "to print with each reel's saved one"
+                % self._fmt(kind, value))
 
     def cmd_CALIB_SKIP(self, gcmd):
         self.pending = None
