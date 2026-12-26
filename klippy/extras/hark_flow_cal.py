@@ -520,8 +520,11 @@ class HarkFlowCal:
             start = toolhead.get_last_move_time()
             E += velocity * (step_time + extra)
             toolhead.move([X, Y, Z, E], velocity)
-            toolhead.wait_moves()
+            # Before wait_moves(): once the queue is empty this gives 0.25 s
+            # from now, and the window would take in the force falling away
+            # after the filament stopped (65% "unsteady" on dry ABS, #53)
             end = toolhead.get_last_move_time()
+            toolhead.wait_moves()
             self._wait_samples(state, end)
             window = self._window(state['samples'],
                                   start + settle + extra, end - 0.05)

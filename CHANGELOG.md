@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **The max flow test no longer calls good filament damp (#53, thanks
+  @mylife4aiurr).** Each step was measured until about a quarter of a second
+  after the filament had stopped, so the force fell away inside the
+  measurement and a dry roll read about 65% unsteady. The measurement now ends
+  with the step. If the test told you a reel was damp, run it again before
+  drying it.
+
 ## v0.4.27-alpha.1 (2026-12-20)
 
 RELEASE-NOTES-v0.4.27-alpha.1.md has the short version.

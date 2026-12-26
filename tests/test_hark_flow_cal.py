@@ -1,5 +1,6 @@
 import importlib.util
 import pathlib
+import random
 import unittest
 
 # The module imports nothing from Klipper at the top level
@@ -226,6 +227,178 @@ class PickCapTest(unittest.TestCase):
         self.assertEqual(fc.median([3, 1, 2]), 2)
         self.assertEqual(fc.median([4, 1, 3, 2]), 2.5)
         self.assertIsNone(fc.median([]))
+
+
+class Clock:
+    """Reactor whose pauses move the time on, as if nothing else ran. Print
+    time and reactor time are the same here."""
+    def __init__(self):
+        self.now = 100.
+        self.on_pause = None
+
+    def monotonic(self):
+        return self.now
+
+    def pause(self, until):
+        self.now = max(self.now, until)
+        self.on_pause()
+        return self.now
+
+
+class Toolhead:
+    """The print time rules of klippy/toolhead.py that matter here: with the
+    queue run dry, get_last_move_time() is BUFFER_TIME_START from now."""
+    BUFFER_TIME_START = 0.250
+
+    def __init__(self, clock, extruder):
+        self.clock, self.extruder = clock, extruder
+        self.print_time = 0.
+        self.pos = [0., 0., 10., 0.]
+        self.steps = []         # (start, end, speed) of each step
+
+    def get_last_move_time(self):
+        self.print_time = max(self.print_time,
+                              self.clock.now + self.BUFFER_TIME_START)
+        return self.print_time
+
+    def move(self, pos, speed):
+        start = self.get_last_move_time()
+        # speeds up and slows down at the same rate: distance / speed, plus
+        # one ramp's worth of time
+        took = (pos[3] - self.pos[3]) / speed + speed / self.extruder.accel
+        self.pos = list(pos)
+        self.print_time = start + took
+        self.steps.append((start, self.print_time, speed))
+
+    def wait_moves(self):
+        while self.print_time >= self.clock.now:
+            self.clock.pause(self.clock.now + 0.1)
+
+    def get_position(self):
+        return list(self.pos)
+
+    def set_position(self, pos):
+        self.pos = list(pos)
+
+    def get_extruder(self):
+        return self.extruder
+
+
+class Extruder:
+    filament_diameter = 1.75
+    can_extrude = True
+    accel = 2000.
+
+    def get_heater(self):
+        return self
+
+    def get_status(self, eventtime):
+        return {"target": 260.}
+
+    def set_extrude_only_accel_limit(self, accel):
+        old, self.accel = self.accel, accel
+        return old
+
+
+class Gauge:
+    """Streams a reading every 2 ms, 60 ms late. The force follows the flow
+    with a short lag and falls away once the filament stops."""
+    def __init__(self, clock, toolhead, noise):
+        self.clock, self.toolhead = clock, toolhead
+        self.random = random.Random(53)
+        self.noise, self.sent, self.force = noise, clock.now, 0.
+        self.client = None
+
+    def get_load_cell(self):
+        return self
+
+    def add_client(self, client):
+        self.client = client
+
+    def send(self):
+        data = []
+        while self.sent + 0.002 <= self.clock.now - 0.06:
+            self.sent += 0.002
+            speed = next((v for start, end, v in self.toolhead.steps
+                          if start <= self.sent < end), 0.)
+            target = 30000. * speed + (50000. if speed else 0.)
+            self.force += (target - self.force) * 0.02
+            data.append((self.sent, self.force * (
+                1. + self.random.uniform(-self.noise, self.noise))))
+        if data and self.client is not None:
+            self.client({"data": data})
+
+
+class Cmd:
+    def __init__(self):
+        self.said = []
+
+    def get(self, name, default=None):
+        return default
+
+    def get_float(self, name, default=None, **kw):
+        return default
+
+    def get_int(self, name, default=None, **kw):
+        return default
+
+    def respond_info(self, msg):
+        self.said.append(msg)
+
+    def error(self, msg):
+        return RuntimeError(msg)
+
+
+class StepWindowTest(unittest.TestCase):
+    """The whole ramp against a gauge: each window ends with its step."""
+    def run_ramp(self, noise):
+        clock = Clock()
+        extruder = Extruder()
+        toolhead = Toolhead(clock, extruder)
+        gauge = Gauge(clock, toolhead, noise)
+        clock.on_pause = gauge.send
+        cal = fc.HarkFlowCal.__new__(fc.HarkFlowCal)
+        cal.reactor = clock
+        cal.printer = type("P", (), {
+            "lookup_object": lambda self, name, default=None: {
+                "toolhead": toolhead, "pa_pressure_log": gauge}[name]})()
+        cal.flows = (8., 10., 12., 14., 16.)
+        cal.step_time, cal.first_step_extra = 3., 2.
+        cal.settle, cal.relax = 0.9, 3.
+        cal.knee_pct, cal.margin = KNEE, MARGIN
+        cal.fit_max, cal.min_cap, cal.release_pct = 12., 4., 10.
+        cal.wet_wobble, cal.e_accel = 8., 2000.
+        cal.windows = []
+        cal._save_windows = lambda windows, points: \
+            cal.windows.extend(windows)
+        cmd = Cmd()
+        cal.cmd_FLOW_CAL_RUN(cmd)
+        return cal, toolhead, cmd
+
+    def test_steady_filament_is_not_called_damp(self):
+        # Issue 53: the end was read after wait_moves(), so the last 13% of
+        # every window was the force falling away after the step
+        cal, toolhead, cmd = self.run_ramp(noise=0.01)
+        self.assertLess(cal.last["wobble"], 4.)
+        self.assertEqual(cal.last["damp"], 0)
+        self.assertNotIn("damp", cmd.said[-1])
+
+    def test_no_reading_after_the_filament_stopped(self):
+        cal, toolhead, cmd = self.run_ramp(noise=0.)
+        self.assertEqual(len(cal.windows), 5)
+        for flow, window in cal.windows:
+            self.assertGreater(min(window), 0.99 * max(window), flow)
+
+    def test_the_window_still_covers_the_rest_of_the_step(self):
+        # 3 s less the 0.9 s settle and 0.05 s at the end, every 2 ms
+        cal, toolhead, cmd = self.run_ramp(noise=0.)
+        for flow, window in cal.windows:
+            self.assertAlmostEqual(len(window) * 0.002, 2.05, delta=0.03)
+
+    def test_unsteady_filament_is_still_called_damp(self):
+        cal, toolhead, cmd = self.run_ramp(noise=0.3)
+        self.assertEqual(cal.last["damp"], 1)
+        self.assertIn("may be damp", cmd.said[-1])
 
 
 if __name__ == "__main__":
