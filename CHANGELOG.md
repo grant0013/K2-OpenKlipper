@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Unloading the rear spool frees a stuck knife too (thanks
+  @mylife4aiurr).** `UNLOAD_FILAMENT` cut once and pulled, whatever the knife
+  had done. It now checks the knife sensor like the CFS unload: a knife stuck
+  in the filament is worked free, then it cuts once more a little deeper. If
+  the knife sticks twice, the unload stops with the filament still loaded.
+  Not run on a printer yet.
+
 ## v0.4.27-alpha.1 (2026-12-20)
 
 RELEASE-NOTES-v0.4.27-alpha.1.md has the short version.

@@ -168,5 +168,62 @@ class StuckKnifeTest(unittest.TestCase):
         self.assertEqual(cfs.status['cut_sensor_misses'], 1)
 
 
+class RearSpoolCutTest(StuckKnifeTest):
+    """CFS_CUTTER_CUT, the cut in UNLOAD_FILAMENT for the rear spool: the
+    same check, freeing and second cut, with no CFS and nothing pulled
+    back."""
+    def make(self, *args, **kw):
+        cfs, knife = super().make(*args, **kw)
+        # As on a printer without a CFS: any use of it is an error
+        def no_cfs(*args):
+            raise AssertionError("the rear spool's cut used the CFS")
+        for name in ('_require_cfs', '_run_query', '_measuring',
+                     '_cmd_CFS_UNLOAD_AFTER_CUT'):
+            setattr(cfs, name, no_cfs)
+        return cfs, knife
+
+    def unload(self, cfs):
+        said = []
+        cmd = Cmd({'CONFIRM': '1'})
+        cmd.respond_info = said.append
+        try:
+            cfs.cmd_CFS_CUTTER_CUT(cmd)
+        except RuntimeError as exc:
+            return str(exc), said
+        return None, said
+
+    def test_19_dec_freed_by_half_a_mm_then_cut_at_8(self):
+        cfs, knife = self.make(-7.9)
+        err, said = self.unload(cfs)
+        self.assertIsNone(err)
+        self.assertEqual(knife.nudges, [.5, -.5])
+        self.assertEqual(knife.rams, [-7.2, -8.])
+        self.assertTrue(all(m.startswith('External spool: ') for m in said))
+        self.assertTrue(any('check the cutter blade' in m for m in said))
+
+    def test_acceleration_is_put_back_whatever_happens(self):
+        for through, moves in ((-7., 2), (-7.9, 2), (-7.9, 99), (-9., 2)):
+            cfs, knife = self.make(through, moves)
+            self.unload(cfs)
+            self.assertTrue(cfs.gcode.scripts[-1].startswith(
+                'SET_VELOCITY_LIMIT ACCEL=12000'))
+
+    def test_a_failed_cut_says_the_filament_is_still_loaded(self):
+        for through, moves in ((-7.9, 99), (-9., 2)):
+            cfs, knife = self.make(through, moves)
+            self.assertIn('still loaded', self.unload(cfs)[0])
+
+    def test_only_cuts_at_the_cutter(self):
+        cfs, knife = self.make(-7.)
+        del cfs._require_position
+        cfs.purge_position_tolerance = .5
+        self.assertIn('requires the toolhead at X10.000 Y150.000',
+                      self.unload(cfs)[0])
+        self.assertEqual(knife.rams, [])
+        cfs._require_safe_motion = lambda *a: (10., 150., 10.)
+        self.assertIsNone(self.unload(cfs)[0])
+        self.assertEqual(knife.rams, [-7.2])
+
+
 if __name__ == '__main__':
     unittest.main()

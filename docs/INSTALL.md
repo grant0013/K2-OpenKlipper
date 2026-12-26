@@ -424,6 +424,9 @@ Without a CFS:
   feeds and purges it at the chute. `UNLOAD_FILAMENT` cuts it at the knife and
   pulls it back out of the gears; then pull it out from the back. Both work
   from a runout pause too, followed by `RESUME`.
+  If the knife sticks in the filament, the unload frees it and cuts once
+  more; if it sticks again, it stops with the filament still loaded: check
+  the blade.
 - **Printing**: slice for one filament (T0). The print start primes the spool
   at the chute. A file that asks for T1-T3 stops with a message, unless those
   filaments are mapped to the spool (`CFS_TOOL_MAP T1=E`, or Print on the

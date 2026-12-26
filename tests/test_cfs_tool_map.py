@@ -627,6 +627,22 @@ class MacroTest(unittest.TestCase):
             self.render('UNLOAD_FILAMENT', self.printer(
                 state='standby', active='C'), SLOT='E')
 
+    def test_rear_unload_checks_the_knife_before_it_pulls(self):
+        out = self.render('UNLOAD_FILAMENT', self.printer(state='standby'),
+                          SLOT='E')
+        cut = out.index('CFS_CUTTER_CUT CONFIRM=1')
+        # The knife at the filament is the command's business alone
+        self.assertFalse([l for l in out if l.startswith('G1 X-')])
+        # An error in the cut stops the macro there: nothing pulled yet, and
+        # the runout sensor and the acceleration are as they were
+        off = out.index('SET_FILAMENT_SENSOR SENSOR=filament_sensor ENABLE=0')
+        self.assertGreater(off, cut)
+        self.assertLess(off, out.index(
+            'SET_FILAMENT_SENSOR SENSOR=filament_sensor ENABLE=1'))
+        self.assertEqual(
+            len([l for l in out[:cut] if l.startswith('G1 E-')]), 1)
+        self.assertFalse([l for l in out if 'SET_VELOCITY_LIMIT' in l])
+
     def test_end_and_cancel_reset_the_map(self):
         self.assertIn('CFS_TOOL_MAP RESET=1 QUIET=1',
                       self.macros['END_PRINT']['gcode'])

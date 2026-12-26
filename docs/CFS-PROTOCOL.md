@@ -452,6 +452,8 @@ print:
   change stops with the filament still loaded. The `k2_cfs` status fields
   `knife_stuck` and `knife_freed` count it since the restart. A toolhead whose
   sensor never changes (DXC2) always reads returned, so nothing changes there.
+  `UNLOAD_FILAMENT` for the rear spool does the same through
+  `CFS_CUTTER_CUT CONFIRM=1`, which makes only the cut and needs no CFS.
 - **Temperature wait.** The tool change waited with `M109`, which holds until
   the PID settles within 1 °C: up to 106 s at an unchanged temperature. It now
   waits until the nozzle is within `toolchange_temp_margin` (3 °C).

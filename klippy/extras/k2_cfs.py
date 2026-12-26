@@ -27,6 +27,7 @@
 #   CFS_PURGE_RETURN CONFIRM=1
 #   CFS_CUTTER_POSITION CONFIRM=1  - movement only; does not cut/retract
 #   CFS_CUTTER_RETURN CONFIRM=1    - movement only; return to safe position
+#   CFS_CUTTER_CUT CONFIRM=1       - cut at the staging point only (rear spool)
 #   CFS_CUTTER_SENSOR               - read the nozzle-MCU PB9 hall input
 #   CFS_UNLOAD                      - hard-blocked; cutting must come first
 #   CFS_CUT_UNLOAD SLOT=D CONFIRM=1 - cut, release, then CFS retract
@@ -731,6 +732,10 @@ class K2CFS:
         self.gcode.register_command(
             'CFS_CUTTER_RETURN', self.cmd_CFS_CUTTER_RETURN,
             desc="Leave the K2 cutter staging point without cutting")
+        self.gcode.register_command(
+            'CFS_CUTTER_CUT', self.cmd_CFS_CUTTER_CUT,
+            desc="Cut at the staging point, freeing a stuck knife "
+                 "(UNLOAD_FILAMENT)")
         self.gcode.register_command(
             'CFS_CUTTER_CALIBRATE', self.cmd_CFS_CUTTER_CALIBRATE,
             desc="Find where the knife sensor trips (toolhead empty)")
@@ -2636,37 +2641,7 @@ class K2CFS:
                 raise RuntimeError(
                     "cutter did not report returned at staging point")
             accel_changed = True
-            self._ram_knife(slot, cut_x)
-            if self.cutter_switch_state is not True:
-                # Stuck in the filament: free it, then cut again deeper, a
-                # little further along (the same 2 mm retract as above)
-                if not self._free_stuck_knife(gcmd):
-                    raise RuntimeError(
-                        "cutter did not return after ram/release")
-                deeper = min(cut_x, max(cut_x - self.knife_free_depth,
-                                        self.cut_recovery_min_x))
-                gcmd.respond_info(
-                    "CFS slot %s: the knife stuck in the filament at X%.2f"
-                    " and is free again. Cutting once more at X%.2f"
-                    % (slot, cut_x, deeper))
-                self.gcode.run_script_from_command(
-                    "M83\n"
-                    "G1 E-%.3f F%.3f\n"
-                    "M400"
-                    % (self.cutter_retract_length,
-                       self.cutter_retract_speed * 60.))
-                self._ram_knife(slot, deeper)
-                if self.cutter_switch_state is not True:
-                    # Leave the knife out of the filament for whoever looks
-                    self._free_stuck_knife(gcmd)
-                    raise RuntimeError(
-                        "the knife stuck in the filament twice (X%.2f and"
-                        " X%.2f): check the blade" % (cut_x, deeper))
-                gcmd.respond_info(
-                    "CFS slot %s: the knife came back from the second cut at"
-                    " X%.2f. If this keeps happening, check the cutter blade,"
-                    " then run CFS_CUTTER_CALIBRATE METHOD=STALL CONFIRM=1"
-                    % (slot, deeper))
+            self._cut_with_retry(gcmd, slot, cut_x)
             self.gcode.run_script_from_command(
                 "M83\n"
                 "G1 E-%.3f F%.3f\n"
@@ -2755,6 +2730,74 @@ class K2CFS:
         self.status['last_end_unload'] = "%s in %.0fs" % (slot, took)
         gcmd.respond_info("CFS end-of-print unload: slot %s cut and unloaded"
                           " in %.0fs, the path is clear" % (slot, took))
+
+    def _cut_with_retry(self, gcmd, slot, cut_x):
+        # Cut, look whether the knife came back, and if it stuck free it and
+        # cut once more, deeper. Raises if the knife will not come back.
+        name = ("CFS slot %s" % slot if slot in self.SLOT_MASKS
+                else "External spool")
+        self._ram_knife(slot, cut_x)
+        if self.cutter_switch_state is True:
+            return
+        # Stuck in the filament: free it, then cut again deeper, a little
+        # further along (the same 2 mm retract as before the first cut)
+        if not self._free_stuck_knife(gcmd):
+            raise RuntimeError(
+                "cutter did not return after ram/release")
+        deeper = min(cut_x, max(cut_x - self.knife_free_depth,
+                                self.cut_recovery_min_x))
+        gcmd.respond_info(
+            "%s: the knife stuck in the filament at X%.2f"
+            " and is free again. Cutting once more at X%.2f"
+            % (name, cut_x, deeper))
+        self.gcode.run_script_from_command(
+            "M83\n"
+            "G1 E-%.3f F%.3f\n"
+            "M400"
+            % (self.cutter_retract_length,
+               self.cutter_retract_speed * 60.))
+        self._ram_knife(slot, deeper)
+        if self.cutter_switch_state is not True:
+            # Leave the knife out of the filament for whoever looks
+            self._free_stuck_knife(gcmd)
+            raise RuntimeError(
+                "the knife stuck in the filament twice (X%.2f and"
+                " X%.2f): check the blade" % (cut_x, deeper))
+        gcmd.respond_info(
+            "%s: the knife came back from the second cut at"
+            " X%.2f. If this keeps happening, check the cutter blade,"
+            " then run CFS_CUTTER_CALIBRATE METHOD=STALL CONFIRM=1"
+            % (name, deeper))
+
+    def cmd_CFS_CUTTER_CUT(self, gcmd):
+        # The rear spool's cut, for UNLOAD_FILAMENT: a macro is worked out
+        # before it runs, so it cannot look at the knife sensor itself. Works
+        # without a CFS. Only the cut: no filament is pulled back.
+        position = self._require_safe_motion(gcmd, "CFS_CUTTER_CUT")
+        self._require_position(
+            gcmd, position, self.cutter_x, self.cutter_y, "CFS_CUTTER_CUT")
+        self._require_hot_extruder(gcmd)
+        if (self.cutter_switch_state is not True
+                and not self._free_stuck_knife(gcmd)):
+            raise gcmd.error(
+                "The cutter knife is not in its returned state, so nothing"
+                " was cut: check the knife, and CFS_CUTTER_SENSOR (1 ="
+                " returned)")
+        toolhead = self.printer.lookup_object('toolhead')
+        prior_accel = toolhead.get_status(0.).get('max_accel')
+        if prior_accel is None:
+            raise gcmd.error("Unable to read current acceleration limit")
+        self.gcode.run_script_from_command(
+            "SAVE_GCODE_STATE NAME=K2_CFS_CUTTER_CUT")
+        try:
+            self._cut_with_retry(gcmd, 'E', self.cutter_cut_x)
+        except Exception as exc:
+            raise gcmd.error("Cutting the external spool failed, the filament"
+                             " is still loaded: %s" % exc)
+        finally:
+            self.gcode.run_script_from_command(
+                "SET_VELOCITY_LIMIT ACCEL=%.3f\n"
+                "RESTORE_GCODE_STATE NAME=K2_CFS_CUTTER_CUT" % prior_accel)
 
     def _ram_knife(self, slot, cut_x):
         # One cut from the staging point: ram the lever, let go, and note
