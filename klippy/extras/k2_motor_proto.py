@@ -29,6 +29,7 @@
 # Copyright (C) 2026  Hark Tech
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
+import math
 import struct
 
 PACK_HEAD = 0xf7
@@ -79,6 +80,9 @@ ERROR_CODE_LABELS = {
     12: "motor phase resistance mismatch",
     13: "motor check other error",
 }
+
+# "excessive position tracking error", also set at every power-on
+ERROR_TRACKING = 1 << 8
 
 WARNING_CODE_LABELS = {
     0: "communication error",
@@ -250,6 +254,13 @@ def decode_float(payload):
     if len(payload) != 4:
         raise ValueError("expected 4 bytes, got %s" % (payload.hex(' '),))
     return struct.unpack('<f', payload)[0]
+
+
+def angle_between(a, b):
+    """Shortest way round between two motor positions, which wrap at one
+    turn (rad)."""
+    turn = abs(a - b) % (2. * math.pi)
+    return min(turn, 2. * math.pi - turn)
 
 
 def is_near_zero_calibration(value):

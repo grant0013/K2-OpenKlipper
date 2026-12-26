@@ -42,7 +42,7 @@ messages are affected; nothing has been changed.
 | --- | --- |
 | 01 | reboot |
 | 03 / 04 | encoder / electrical-offset calibration (factory procedures) |
-| 05 | control |
+| 05 | control: switches the output on or off (from Creality's firmware; not used here) |
 | 06 | system parameters: read, write, end (below) |
 | 07 | **flash parameters: do not use** |
 | 08 | get: 5 position, 6 speed, 7 id, 8 iq feedback, 0x11 controller MCU temperature (float32 C) |
@@ -84,6 +84,39 @@ A capture of the stock wake showed status 02 with error bit 8 set at power-on,
 cleared by the wake. `MOTOR_FAULTS` decodes all three motors; `MOTOR_CLEAR_FAULTS
 [BLOCK=1]` reads, clears and reads again (BLOCK=1 raises an error if an
 error is still latched).
+
+### After an extruder fault: "ok" does not mean the motor is on
+
+On an overcurrent or tracking error the controller also switches its own
+output off. Clearing the fault only removes the code, so `MOTOR_FAULTS` says
+"ok" while the motor stays off, extrude commands move nothing and
+`MOTOR_VALUES MOTOR=e` repeats the same position, speed and current (#54).
+
+Creality's motor firmware (027, 071, 081 and 094, read offline) switches the
+output back on when the enable line goes off and on again with no fault
+latched. `SET_STEPPER_ENABLE ENABLE=1` on a stepper that is already enabled
+does nothing, and nothing `MOTOR_INIT` sends switches the output on. **This
+has not been tried on a printer yet.** What is proven is that a power cycle
+brings the motor back.
+
+So after any extruder fault, `RESUME`, `START_PRINT` and the filament load and
+unload macros run `MOTOR_CHECK_E` once the nozzle is hot. It clears the fault,
+switches the motor off and on, turns it 1 mm back and 1 mm forward and reads
+the position from the controller:
+
+- it turned: the print, load or unload carries on
+- it did not: "The extruder motor is off: power cycle the printer", and all of
+  them are refused
+- it tripped again: there is probably still a clog or jam
+
+`MOTOR_CLEAR_FAULTS` runs the same check if the nozzle is already hot.
+`MOTOR_CHECK_E FORCE=1` checks at any time (nozzle hot). A Klipper restart
+does not skip the check. `printer.k2_motor_bus.extruder_motor` is `ok`, `check`
+or `off`. A print file that does not call `START_PRINT` is not checked.
+
+`[hark_safety] e_action` can be `pause` (default) or `cancel`. `log` is gone,
+because the print would carry on with the motor off; a config that still has
+it gets a warning and `pause`.
 
 Protection limits stored in the controllers (stock values from
 Jacob10383's map; all are in the configurable class, so they can be read with
