@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Unloading the rear spool frees a stuck knife too (thanks
+  @mylife4aiurr).** `UNLOAD_FILAMENT` cut once and pulled, whatever the knife
+  had done. It now checks the knife sensor like the CFS unload: a knife stuck
+  in the filament is worked free, then it cuts once more a little deeper. If
+  the knife sticks twice, the unload stops with the filament still loaded.
+  Not run on a printer yet.
 - **Reel flow is off by default (#52, thanks @mylife4aiurr).** A slot's saved
   flow ratio replaced the slicer's, so a file sliced at 0.945 printed at 0.95.
   New installs now print the flow the file was sliced with, as with
