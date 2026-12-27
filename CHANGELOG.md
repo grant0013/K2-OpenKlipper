@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Reel flow is off by default (#52, thanks @mylife4aiurr).** A slot's saved
+  flow ratio replaced the slicer's, so a file sliced at 0.945 printed at 0.95.
+  New installs now print the flow the file was sliced with, as with
+  temperatures since v0.4.27-alpha.1 (#43). `REEL_FLOW ENABLE=1`, or **Reel's
+  calibrated** under **Flow** in the touchscreen's settings, turns it on and
+  is remembered. **The update also turns it off once on printers that already
+  had it on**, because it was saved as on even if you never chose it. The next
+  print start says so in the console. After a flow test print, the printer now
+  says when the result will not be used.
 - **The max flow test no longer calls good filament damp (#53, thanks
   @mylife4aiurr).** Each step was measured until about a quarter of a second
   after the filament had stopped, so the force fell away inside the

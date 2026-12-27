@@ -3792,7 +3792,8 @@ class Screen:
             ("Print cal", [("Auto PA, flow cal, bed mesh  >",
                             ("cal_page",), False)]),
             # Which flow ratio prints (hark_cfs_slots REEL_FLOW): the one the
-            # file was sliced with, or each reel's saved (calibrated) one
+            # file was sliced with (the default), or each reel's saved
+            # (calibrated) one
             ("Flow", [(n, ("gcode", "REEL_FLOW ENABLE=%d" % v),
                        self.reel_flow(st) == v)
                       for v, n in ((0, "Slicer's"),
@@ -4074,9 +4075,10 @@ class Screen:
 
     @staticmethod
     def reel_flow(st):
-        """1 when each reel's saved flow ratio prints (the default)."""
+        """1 when each reel's saved flow ratio prints, 0 (the default) when
+        the slicer's does."""
         on = (st.get("hark_cfs_slots") or {}).get("reel_flow")
-        return 0 if on is False else 1
+        return 1 if on else 0
 
     @staticmethod
     def flow_auto(st):
