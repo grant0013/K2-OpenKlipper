@@ -80,6 +80,7 @@ class SlotStore(Base):
         s.store_path = self.path
         s.writer = fw.FileWriter()
         s.revision, s.reel_flow = 4, True
+        s.reel_flow_notice = False
         s.reel_flow_print = s.flow_applied = None
         s.slots = {k: dict(slots_mod.EMPTY) for k in slots_mod.SLOTS}
         s.library = {"u-%d" % i: {"id": "u-%d" % i, "name": "é %d" % i}

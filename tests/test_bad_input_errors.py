@@ -98,6 +98,7 @@ class SlotStoreTest(unittest.TestCase):
         slots.store_path = tempfile.mkdtemp() + "/missing/slots.json"
         slots.revision, slots.slots, slots.library = 1, {}, {}
         slots.reel_flow = True
+        slots.reel_flow_notice = False
         slots.tool_map, slots.tool_map_file = {}, ''
         slots._library_changed()
         slots.writer = importlib.import_module(
