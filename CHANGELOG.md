@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The max flow test no longer calls good filament damp (#53, thanks
+  @mylife4aiurr).** Each step was measured until about a quarter of a second
+  after the filament had stopped, so the force fell away inside the
+  measurement and a dry roll read about 65% unsteady. The measurement now ends
+  with the step. If the test told you a reel was damp, run it again before
+  drying it.
 - **A stopped extruder motor is no longer taken for a working one.** After an
   extruder overcurrent the motor switches itself off, and clearing the fault
   showed "ok" while it stayed off, so the next print could run with no
