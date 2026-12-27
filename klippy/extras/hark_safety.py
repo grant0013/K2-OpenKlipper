@@ -14,6 +14,9 @@
 #     cancels the print on a fault (stall, tracking error, overcurrent ...),
 #   - polls the extruder controller's status and pauses on a fault: an
 #     extruder that cannot follow (clog, jam) trips its tracking protection.
+#     The motor has then switched itself off, so there is no "log" for it: the
+#     print would carry on without filament (#54). RESUME and the next print
+#     run k2_motor_bus's MOTOR_CHECK_E first.
 # Only an error code in the reply trips an action, named in the message.
 # Warning codes (supply voltage low, controller MCU hot, comms) are reported
 # once and the print carries on. A missing or invalid reply never trips.
@@ -54,6 +57,13 @@ class HarkSafety:
         self.fan_action = config.getchoice('fan_action', ACTIONS, 'pause')
         self.xy_action = config.getchoice('xy_action', ACTIONS, 'cancel')
         self.e_action = config.getchoice('e_action', ACTIONS, 'pause')
+        if self.e_action == 'log':
+            # We suggested this in #22. It must not stop Klipper starting,
+            # but it cannot be honoured either: a faulted extruder is off
+            config.deprecate('e_action', 'log')
+            logging.warning("hark_safety: e_action: log is no longer "
+                            "available, using pause")
+            self.e_action = 'pause'
         # Motors and addresses come from k2_motor_bus (x, y, e on the K2;
         # the K2 Plus adds z and z1). e_addr overrides the extruder address.
         self.e_addr = config.getint('e_addr', None)
@@ -220,7 +230,9 @@ class HarkSafety:
                     if name == 'e':
                         self._trip(self.e_action,
                                    "the extruder motor reports %s (%s): "
-                                   "likely a clog or jam"
+                                   "likely a clog or jam. The motor has "
+                                   "switched itself off: RESUME and the next "
+                                   "print check that it turns again first"
                                    % (what, detail['raw']))
                     else:
                         self._trip(self.xy_action,

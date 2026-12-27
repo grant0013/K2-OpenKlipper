@@ -103,6 +103,16 @@
 #   MOTOR_FAULTS                    - read and decode X/Y/E protection
 #   MOTOR_CLEAR_FAULTS [BLOCK=1]    - read, clear, read again; BLOCK=1 raises
 #                                     an error if an error is still latched
+#                                     an E fault also runs MOTOR_CHECK_E when
+#                                     the nozzle is hot
+#   MOTOR_CHECK_E [EARLY=1] [FORCE=1] - after an extruder fault: switch the
+#                                     motor off and on, turn it 1 mm back and
+#                                     forth and raise an error if it did not
+#                                     turn. Does nothing without a fault since
+#                                     the last good check. EARLY=1 only stops
+#                                     when the motor is already known to be
+#                                     off (nozzle still cold); FORCE=1 always
+#                                     checks
 #   MOTOR_TEMPS                     - read the X/Y/E controller temperatures
 #   MOTOR_E_ADDR                    - ask the extruder controller its address
 #                                     (broadcast 00 0e 02); diagnostic only
@@ -147,6 +157,20 @@ READ_REQUESTS = ((0x0c, 0x0b), (0x06, 0x02), (0x11, 0x04))
 # A CFS command this recent means a load/unload is likely still running
 CFS_QUIET_TIME = 5.
 TEMP_HYSTERESIS = 5.
+# MOTOR_CHECK_E. On an overcurrent or tracking error the controller switches
+# its own output off. "ok" after a clear only means the fault code is gone:
+# the output comes back when the enable line goes off and on again with no
+# code latched (read in Creality's motor firmware 027, 071, 081 and 094; not
+# yet seen on a printer), and until then get value keeps its last numbers (#54).
+E_STEPPER = 'extruder'
+E_CHECK_DISTANCE = 1.       # mm, back then forward (about 0.9 rad)
+E_CHECK_SPEED = 5.          # mm/s
+E_CHECK_MIN_TURN = 0.1      # rad; less than this is a motor that is off
+E_CHECK_SETTLE = 0.3        # s after each enable change and move
+E_CHECK_TEMP_BAND = 5.      # C below the target that still counts as hot
+E_CHECK_FILE = '.extruder_motor_check'
+E_OFF_MSG = ("The extruder motor is off: power cycle the printer (let the "
+             "nozzle cool first)")
 
 def is_read_request(addr, payload):
     if addr not in proto.MOTOR_ADDRS or len(payload) < 3:
@@ -214,6 +238,15 @@ class K2MotorBus:
         self.e_reported_addr = None
         self.calibration_warnings = []
         self.last_faults = {}
+        # 'ok'; 'check' = it faulted, so MOTOR_CHECK_E must see it turn
+        # before the next print, load or unload; 'off' = it did not turn. A
+        # note on disk keeps this over a Klipper restart, which does not
+        # always switch the motor back on.
+        self.e_check_path = os.path.join(os.path.dirname(
+            self.printer.get_start_args().get('config_file', '')),
+            E_CHECK_FILE)
+        self.e_motor = ('check' if os.path.exists(self.e_check_path)
+                        else 'ok')
         self.stall_armed = False
         self.stall_changed = 0.
         # (name, pin, oid, wake level, chip); chip = per-MCU commands
@@ -263,6 +296,9 @@ class K2MotorBus:
         gcode.register_command('MOTOR_CLEAR_FAULTS',
                                self.cmd_MOTOR_CLEAR_FAULTS,
                                desc="Read, clear and re-read motor faults")
+        gcode.register_command('MOTOR_CHECK_E', self.cmd_MOTOR_CHECK_E,
+                               desc="After an extruder motor fault: check "
+                                    "that the motor turns again")
         gcode.register_command('MOTOR_TEMPS', self.cmd_MOTOR_TEMPS,
                                desc="Read the motor controller temperatures")
         gcode.register_command('MOTOR_E_ADDR', self.cmd_MOTOR_E_ADDR,
@@ -598,7 +634,9 @@ class K2MotorBus:
                             "the handshake", name, addr)
             return False
         for payload in steps:
-            send(addr, payload)
+            resp = send(addr, payload)
+            if name == 'e' and payload == STATUS:
+                self._note_wake_fault(addr, resp)
         return True
 
     def _read_params(self, name, addr):
@@ -731,6 +769,8 @@ class K2MotorBus:
         detail = proto.decode_protection(frame)
         detail['raw'] = raw.hex(' ')
         self.last_faults[name] = detail
+        if name == 'e' and detail['has_error']:
+            self._set_e_motor('check')
         return detail
 
     def clear_faults(self, name, addr=None):
@@ -763,6 +803,97 @@ class K2MotorBus:
         persistent = dict((n, d) for n, d in after.items()
                           if d is not None and d['has_error'])
         return before, after, persistent
+
+    # --- is the extruder motor really on? (#54) ---
+    def _set_e_motor(self, state):
+        if state == self.e_motor or (state == 'check'
+                                     and self.e_motor == 'off'):
+            return
+        logging.info("k2_motor_bus: extruder motor %s -> %s", self.e_motor,
+                     state)
+        self.e_motor = state
+        try:
+            if state == 'ok':
+                os.remove(self.e_check_path)
+            else:
+                with open(self.e_check_path, 'w') as f:
+                    f.write("The extruder motor faulted; MOTOR_CHECK_E "
+                            "removes this file when it turns again\n")
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            logging.warning("k2_motor_bus: extruder check note: %s", e)
+
+    def _note_wake_fault(self, addr, raw):
+        """The wake clears the fault it finds: remember it. A tracking error
+        on its own is normal at power-on."""
+        resp = proto.find_reply(raw, addr, proto.FUNC_PROTECTION)[0]
+        if resp is None:
+            return
+        detail = proto.decode_protection(proto.parse_frame(resp))
+        if detail['error_code'] & ~proto.ERROR_TRACKING:
+            logging.warning("k2_motor_bus: extruder motor woke with %s",
+                            proto.describe_protection(detail))
+            self._set_e_motor('check')
+
+    def _extruder_hot(self):
+        """At a target that is hot enough to extrude."""
+        heater = self.printer.lookup_object('toolhead').get_extruder(
+            ).get_heater()
+        temp, target = heater.get_temp(self.reactor.monotonic())
+        return (heater.can_extrude and target > 0.
+                and temp >= target - E_CHECK_TEMP_BAND)
+
+    def _extruder_turns(self):
+        """Move 1 mm back and forth. True when the controller's position
+        followed, False when it did not, None when it could not be read."""
+        toolhead = self.printer.lookup_object('toolhead')
+        start = toolhead.get_position()[3]
+        positions = [self.read_value('e', proto.GET_POSITION)]
+        for e_pos in (start - E_CHECK_DISTANCE, start):
+            toolhead.manual_move([None, None, None, e_pos], E_CHECK_SPEED)
+            toolhead.wait_moves()
+            self._pause(E_CHECK_SETTLE)
+            positions.append(self.read_value('e', proto.GET_POSITION))
+        logging.info("k2_motor_bus: extruder motor check, positions %s",
+                     positions)
+        turns = [proto.angle_between(a, b)
+                 for a, b in zip(positions, positions[1:])
+                 if a is not None and b is not None]
+        if any(turn >= E_CHECK_MIN_TURN for turn in turns):
+            return True
+        return False if len(turns) == 2 else None
+
+    def check_extruder(self):
+        """Switch the extruder motor back on after a fault and make sure it
+        turns. Raises a command error when it does not. The nozzle must be
+        hot. The two moves cancel out, so nothing is extruded."""
+        error = self.printer.command_error
+        toolhead = self.printer.lookup_object('toolhead')
+        enable = self.printer.lookup_object('stepper_enable')
+        toolhead.wait_moves()
+        # The enable line only works with no fault latched, so clear first
+        self.clear_faults('e')
+        for on in (False, True):
+            enable.set_motors_enable([E_STEPPER], on)
+            toolhead.wait_moves()
+            self._pause(E_CHECK_SETTLE)
+        turns = self._extruder_turns()
+        fault = self.query_protection('e')
+        if fault is not None and fault['has_error']:
+            self._set_e_motor('check')
+            raise error("The extruder motor stopped again (%s): likely a "
+                        "clog or jam. Clear it, then try again"
+                        % (", ".join(fault['errors']),))
+        if turns is None or fault is None:
+            self._set_e_motor('check')
+            raise error("The extruder motor does not answer, so it could "
+                        "not be checked. Try again, or power cycle the "
+                        "printer (let the nozzle cool first)")
+        if not turns:
+            self._set_e_motor('off')
+            raise error(E_OFF_MSG)
+        self._set_e_motor('ok')
 
     @staticmethod
     def describe_faults(details):
@@ -1013,6 +1144,7 @@ class K2MotorBus:
                            'warnings': list(d['warnings'])})
                       for n, d in self.last_faults.items())
         return {'motors_ready': self.motors_ready,
+                'extruder_motor': self.e_motor,
                 'motors': dict(self.motors),
                 'faults': faults,
                 'temps': dict(self.temps),
@@ -1145,6 +1277,34 @@ class K2MotorBus:
             if block:
                 raise gcmd.error("MOTOR_CLEAR_FAULTS: %s" % (msg,))
             gcmd.respond_raw("!! MOTOR_CLEAR_FAULTS: %s" % (msg,))
+        elif self.e_motor == 'off':
+            raise gcmd.error(E_OFF_MSG)
+        elif self.e_motor == 'check':
+            if self._extruder_hot():
+                self.check_extruder()
+                gcmd.respond_info("The extruder motor turns again")
+            else:
+                gcmd.respond_info(
+                    "The fault is cleared, but the extruder motor may still "
+                    "be off. The next print, load or unload checks it first; "
+                    "to check now, heat the nozzle and run MOTOR_CHECK_E")
+
+    def cmd_MOTOR_CHECK_E(self, gcmd):
+        early = gcmd.get_int('EARLY', 0, minval=0, maxval=1)
+        force = gcmd.get_int('FORCE', 0, minval=0, maxval=1)
+        if self.e_send is None:
+            return
+        if not force:
+            if self.e_motor == 'off':
+                raise gcmd.error(E_OFF_MSG)
+            if early or self.e_motor == 'ok':
+                return
+        if not self._extruder_hot():
+            raise gcmd.error("The extruder motor faulted and must be checked "
+                             "with the nozzle hot: heat it, then run "
+                             "MOTOR_CHECK_E")
+        self.check_extruder()
+        gcmd.respond_info("The extruder motor turns")
 
     def cmd_MOTOR_TEMPS(self, gcmd):
         temps = self.read_temps()

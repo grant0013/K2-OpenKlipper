@@ -68,7 +68,8 @@ class ResumeReheatTest(unittest.TestCase):
 
     def test_still_hot_resumes_straight_away(self):
         out = render("RESUME", printer(250., 249., 70., 70.))
-        self.assertEqual(out, ["_RESUME_LOAD", "_RESUME_GO"])
+        self.assertEqual(out, ["MOTOR_CHECK_E EARLY=1", "MOTOR_CHECK_E",
+                               "_RESUME_LOAD", "_RESUME_GO"])
 
     def test_your_own_lower_target_is_kept(self):
         # the user set 230 while paused: no override, just a wait
@@ -78,7 +79,8 @@ class ResumeReheatTest(unittest.TestCase):
 
     def test_nothing_saved_nothing_heated(self):
         out = render("RESUME", printer(0., 30., 0., 30., 0., 0.))
-        self.assertEqual(out, ["_RESUME_LOAD", "_RESUME_GO"])
+        self.assertEqual(out, ["MOTOR_CHECK_E EARLY=1", "MOTOR_CHECK_E",
+                               "_RESUME_LOAD", "_RESUME_GO"])
 
     def test_resume_with_nothing_paused_heats_nothing(self):
         out = render("RESUME", printer(0., 30., 0., 30., is_paused=False))

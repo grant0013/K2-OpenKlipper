@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **A stopped extruder motor is no longer taken for a working one.** After an
+  extruder overcurrent the motor switches itself off, and clearing the fault
+  showed "ok" while it stayed off, so the next print could run with no
+  filament coming out. Now, after an extruder fault, resuming, starting a
+  print, loading and unloading first switch the motor off and on and check
+  that it turns (1 mm back and forth, nozzle hot). If it does not, they stop
+  with "The extruder motor is off: power cycle the printer". New command
+  `MOTOR_CHECK_E`; details in `docs/MOTOR-CONTROLLER.md`. Not yet tried on a
+  printer with a real fault (#54, thanks @mylife4aiurr).
+- **`[hark_safety] e_action: log` is gone.** The print would carry on with the
+  motor off. If your config still has it, Klipper starts with a warning and
+  pauses instead; please remove the line (#22).
 - **Motor and CFS messages no longer hold up Klipper (#24).** After each one
   Klipper waited in the kernel until it was sent: 20-30 ms on a K2 for a
   message of under 1 ms, with nothing else able to run. The safety watch asks
