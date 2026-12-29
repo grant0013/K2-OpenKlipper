@@ -22,11 +22,6 @@
   toolhead still holds the end left by the last cut, and with a cold nozzle
   the pushes can leave the knife stuck in it. It then tells you to heat the
   nozzle before loading anything.
-  X-8.60 the second cut pushed the head 0.1 mm into the stop, and a second
-  re-cut could go further. The limit now follows `cutter_cut_x`: 0.3 mm
-  deeper, where the calibration first felt the stop. A `cut_recovery_min_x` you set yourself
-  still wins (thanks @mylife4aiurr).
-  Not run on a printer yet.
 - **Reel flow is off by default (#52, thanks @mylife4aiurr).** A slot's saved
   flow ratio replaced the slicer's, so a file sliced at 0.945 printed at 0.95.
   New installs now print the flow the file was sliced with, as with
