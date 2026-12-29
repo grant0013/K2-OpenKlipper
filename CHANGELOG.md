@@ -7,6 +7,12 @@
   had done. It now checks the knife sensor like the CFS unload: a knife stuck
   in the filament is worked free, then it cuts once more a little deeper. If
   the knife sticks twice, the unload stops with the filament still loaded.
+- **The deeper second cut stops at the cutter's end stop.** Its limit was a
+  fixed X-9.5, whatever the calibration had found, so with a cut position of
+  X-8.60 the second cut pushed the head 0.1 mm into the stop, and a second
+  re-cut could go further. The limit now follows `cutter_cut_x`: 0.3 mm
+  deeper, where the calibration first felt the stop. A `cut_recovery_min_x` you set yourself
+  still wins (thanks @mylife4aiurr).
   Not run on a printer yet.
 - **Reel flow is off by default (#52, thanks @mylife4aiurr).** A slot's saved
   flow ratio replaced the slicer's, so a file sliced at 0.945 printed at 0.95.

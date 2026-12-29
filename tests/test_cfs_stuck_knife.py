@@ -50,6 +50,7 @@ class StuckKnifeTest(unittest.TestCase):
         cfs.cutter_x, cfs.cutter_y = 10., 150.
         cfs.cutter_cut_x, cfs.cutter_release_x = cut_x, -1.7
         cfs.cut_recovery_min_x = -9.5
+        cfs.cutter_stall_offset = .4
         cfs.knife_free_distance, cfs.knife_free_depth = 2., .8
         cfs.unloads = []
         cfs._cmd_CFS_UNLOAD_AFTER_CUT = cfs.unloads.append
@@ -116,6 +117,25 @@ class StuckKnifeTest(unittest.TestCase):
         cfs, knife = self.make(-9.9, cut_x=-9.8)
         self.unload(cfs)
         self.assertEqual(knife.rams, [-9.8, -9.8])
+
+    def test_limit_follows_the_calibrated_cut(self):
+        # K2 Plus, PR 58: stop felt at X-8.90 and X-9.00, cut set to X-8.60.
+        # K2: X-7.90 and X-8.00, cut X-7.60
+        for cut, stop in ((-8.6, -8.9), (-7.6, -7.9)):
+            cfs, knife = self.make(stop, cut_x=cut)
+            cfs.cut_recovery_min_x = None
+            self.assertIsNone(self.unload(cfs)[0])
+            self.assertEqual(knife.rams, [cut, stop])
+            # the re-cut after a cut that didn't go through: same limit,
+            # however often it is tried
+            self.assertEqual(cfs._deeper_cut(cut, .4), stop)
+            self.assertEqual(cfs._deeper_cut(stop, .4), stop)
+
+    def test_own_limit_wins(self):
+        cfs, knife = self.make(-8.8, cut_x=-8.6)
+        cfs.cut_recovery_min_x = -8.8
+        self.assertIsNone(self.unload(cfs)[0])
+        self.assertEqual(knife.rams, [-8.6, -8.8])
 
     def test_second_cut_is_2mm_further_on(self):
         cfs, knife = self.make(-7.9)
