@@ -445,8 +445,9 @@ print:
   `CFS_CUT_UNLOAD` now does this by itself: it moves the filament back and
   forth in 0.5 mm steps up to `knife_free_distance` (2 mm, 0 = off), looking
   at the sensor after every move, then cuts once more `knife_free_depth`
-  (0.4 mm: the end stop, from the calibrated depth) deeper, never past
-  `cut_recovery_min_x`. A knife already stuck
+  (0.4 mm) deeper, but never past the cutter's end stop: 0.3 mm past
+  `cutter_cut_x`, where the calibration first felt it, or
+  `cut_recovery_min_x` if you set that. A knife already stuck
   from an earlier try, or from before a restart, is freed first and then cuts
   at the normal depth. If the knife sticks twice, or will not come free, the
   change stops with the filament still loaded. The `k2_cfs` status fields

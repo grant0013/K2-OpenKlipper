@@ -465,8 +465,7 @@ class K2CFS:
         # joined and the hub can't pull it back (8 and 10 Dec, DXC2 blade).
         # Then: feed the slot back in, purge the damaged part out over the
         # chute, cut again this much deeper and unload (0 tries = stop the
-        # print as before). The deeper cut never goes past cut_recovery_min_x
-        # (stock MOTOR_CHECK_CUT_POS window ends at -9.5).
+        # print as before). No deeper cut goes past _deepest_cut.
         # Cut and unload the loaded slot once a print completes (Grant,
         # 10 Dec 2026: quicker next start, and with the hub empty the box
         # pre-loads newly inserted spools again). Run by END_PRINT through
@@ -476,8 +475,9 @@ class K2CFS:
             'cut_recovery_tries', 1, minval=0, maxval=2)
         self.cut_recovery_depth = config.getfloat(
             'cut_recovery_depth', 0.4, minval=0., maxval=1.)
+        # Not set: see _deepest_cut
         self.cut_recovery_min_x = config.getfloat(
-            'cut_recovery_min_x', -9.5, minval=-10., maxval=-5.)
+            'cut_recovery_min_x', None, minval=-10., maxval=-5.)
         self.cut_recovery_purge_length = config.getfloat(
             'cut_recovery_purge_length', 180., minval=140., maxval=360.)
         # The knife can stay stuck in the filament after a cut that was too
@@ -2731,6 +2731,22 @@ class K2CFS:
         gcmd.respond_info("CFS end-of-print unload: slot %s cut and unloaded"
                           " in %.0fs, the path is clear" % (slot, took))
 
+    def _deepest_cut(self):
+        # The calibration sets cutter_cut_x cutter_stall_offset short of the
+        # second push in a row that felt the cutter's end stop. The first of
+        # the two, one 0.1 mm step before it, already reached the stop:
+        # going further gives the knife no more travel, it only pushes the
+        # head into the stop. The old fixed limit (X-9.5) knew nothing of
+        # where a printer's stop is (K2 Plus, stop at X-8.9: PR 58).
+        if self.cut_recovery_min_x is not None:
+            return self.cut_recovery_min_x
+        return round(self.cutter_cut_x
+                     - max(0., self.cutter_stall_offset - .1), 3)
+
+    def _deeper_cut(self, cut_x, depth):
+        # Never past the deepest cut, and never shallower than the last one
+        return min(cut_x, max(cut_x - depth, self._deepest_cut()))
+
     def _cut_with_retry(self, gcmd, slot, cut_x):
         # Cut, look whether the knife came back, and if it stuck free it and
         # cut once more, deeper. Raises if the knife will not come back.
@@ -2744,8 +2760,7 @@ class K2CFS:
         if not self._free_stuck_knife(gcmd):
             raise RuntimeError(
                 "cutter did not return after ram/release")
-        deeper = min(cut_x, max(cut_x - self.knife_free_depth,
-                                self.cut_recovery_min_x))
+        deeper = self._deeper_cut(cut_x, self.knife_free_depth)
         gcmd.respond_info(
             "%s: the knife stuck in the filament at X%.2f"
             " and is free again. Cutting once more at X%.2f"
@@ -2902,8 +2917,7 @@ class K2CFS:
                 first_error = str(exc)
             attempt += 1
             slot = gcmd.get('SLOT').upper()
-            deeper = max(cut_x - self.cut_recovery_depth,
-                         self.cut_recovery_min_x)
+            deeper = self._deeper_cut(cut_x, self.cut_recovery_depth)
             logging.info("k2_cfs: cut recovery %d for slot %s after: %s",
                          attempt, slot, first_error)
             gcmd.respond_info(
