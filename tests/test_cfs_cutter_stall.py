@@ -124,6 +124,7 @@ def make_cfs(stop_x, noisy=(), stall_motor='x'):
     cfs.cutter_x, cfs.cutter_y, cfs.cutter_speed = 10., 150., 200.
     cfs.cutter_ram_speed, cfs.cutter_ram_accel = 500., 5000.
     cfs.cutter_cut_x = -7.2
+    cfs.cutter_switch_state = True
     cfs._require_idle = cfs._require_safe_motion = lambda *a: None
     cfs._nozzle_has_filament = lambda: False
     return cfs, bus
@@ -146,6 +147,17 @@ class CutterStallTest(unittest.TestCase):
         # X homed once, at the end
         self.assertEqual(sum('G28 X' in s for s in cfs.gcode.scripts), 1)
         self.assertIn('G28 X', cfs.gcode.scripts[-1])
+
+    def test_says_when_the_knife_stayed_stuck(self):
+        # 29 Dec 2026, K2: stuck in the cut end left in an empty toolhead
+        # None = a sensor that never changes (DXC2): nothing to say
+        for state, warned in ((True, 0), (None, 0), (False, 1)):
+            cfs, bus = make_cfs(-7.9)
+            cfs.cutter_switch_state = state
+            cmd = self.run_cal(cfs)
+            self.assertEqual(cfs.status['cutter_cal_x'], -7.6)
+            self.assertEqual(
+                sum('knife has not come back' in m for m in cmd.info), warned)
 
     def test_same_result_as_creality_on_a_real_k2(self):
         # 19 Dec 2026: stock hit at -6.4 and -6.5 and saved -6.10
