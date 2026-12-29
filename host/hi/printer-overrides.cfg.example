@@ -1,0 +1,9 @@
+# This printer's own settings. They win over k2-openklipper.cfg and updates
+# never touch this file.
+
+# Z height of the two top switches above the bed. It differs from printer to
+# printer. TOO HIGH DRIVES THE NOZZLE INTO THE BED, so this starts low on
+# purpose and the first Z home will stop with "no trigger". Raise it as in
+# docs/HI-INSTALL.md, "Find your Z height".
+[k2_z_align]
+position_endstop: 290

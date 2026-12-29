@@ -1,0 +1,18 @@
+[Unit]
+Description=K2 OpenKlipper compute server (printer calculations)
+After=network-online.target
+
+[Service]
+User=printer-compute
+ExecStart=/usr/bin/python3 /opt/printer-compute/server.py --port 7130 --code-dir /opt/printer-compute/code --token-file /etc/printer-compute/token
+Restart=always
+RestartSec=5
+Nice=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadOnlyPaths=/opt/printer-compute /etc/printer-compute
+
+[Install]
+WantedBy=multi-user.target

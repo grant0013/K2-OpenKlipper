@@ -1,0 +1,5 @@
+# Add to /etc/rc.local on the Hi (before "exit 0"). Waits until Creality's own
+# Klipper has woken the boards, then starts the host link, but only while the
+# flag file /mnt/UDISK/hi-hostlink/boot-hostlink exists. Remove that file and
+# power cycle to be back on Creality's firmware.
+[ -f /mnt/UDISK/hi-hostlink/boot-hostlink ] && (date; python3 /mnt/UDISK/hi-hostlink/wait-stock.py 240; sh /mnt/UDISK/hi-hostlink/start.sh) > /tmp/hostlink-boot.log 2>&1 &
