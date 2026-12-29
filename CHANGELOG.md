@@ -14,6 +14,14 @@
   the knife sticks twice, the unload stops with the filament still loaded.
 - **The deeper second cut stops at the cutter's end stop.** Its limit was a
   fixed X-9.5, whatever the calibration had found, so with a cut position of
+  X-8.60 the second cut went to X-9.00, 0.1 mm past where the stop is first
+  felt, and a re-cut could go further still. The limit now follows
+  `cutter_cut_x`: 0.3 mm deeper, where the calibration first felt the stop. A
+  `cut_recovery_min_x` you set yourself still wins (thanks @mylife4aiurr).
+- **The cutter calibration says when the knife stays stuck.** An "empty"
+  toolhead still holds the end left by the last cut, and with a cold nozzle
+  the pushes can leave the knife stuck in it. It then tells you to heat the
+  nozzle before loading anything.
   X-8.60 the second cut pushed the head 0.1 mm into the stop, and a second
   re-cut could go further. The limit now follows `cutter_cut_x`: 0.3 mm
   deeper, where the calibration first felt the stop. A `cut_recovery_min_x` you set yourself

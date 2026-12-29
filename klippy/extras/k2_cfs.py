@@ -2190,6 +2190,15 @@ class K2CFS:
             "[k2_cfs]\ncutter_cut_x: %.2f"
             % (hits[-2], hits[-1], result, self.cutter_stall_offset,
                self.cutter_cut_x, result))
+        if self.cutter_switch_state is False:
+            # K2, 29 Dec 2026: the pushes left the knife stuck in the cut end
+            # that stays in an unloaded toolhead. Nozzle at 40 C; it sprang
+            # back by itself while heating, at about 200 C.
+            gcmd.respond_info(
+                "!! The knife has not come back: it is stuck in the bit of"
+                " filament left in the toolhead. Heat the nozzle to that"
+                " filament's printing temperature and check that"
+                " CFS_CUTTER_SENSOR says logical=1 before loading anything")
 
     def cmd_CFS_CUTTER_SENSOR(self, gcmd):
         state = ("unknown" if self.cutter_switch_state is None else
