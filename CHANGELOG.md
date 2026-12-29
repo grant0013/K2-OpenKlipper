@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **The chamber light comes on for loading and unloading (#59, thanks
+  @mylife4aiurr).** Rear spool and CFS, from the macros or the touchscreen, so
+  you can see the nozzle. It is switched on only if it was off, and the normal
+  idle timer (`_LIGHT_IDLE`) switches it off again. With that timer off (the
+  default) the light stays on, as after a print.
+
 ## v0.4.27-alpha.1 (2026-12-20)
 
 RELEASE-NOTES-v0.4.27-alpha.1.md has the short version.
