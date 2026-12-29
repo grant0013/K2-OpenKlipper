@@ -1293,6 +1293,11 @@ class K2MotorBus:
             if early or self.e_motor == 'ok':
                 return
         if not self._extruder_hot():
+            if self.e_motor == 'ok':
+                # FORCE=1 on a motor with no fault
+                raise gcmd.error("MOTOR_CHECK_E turns the extruder, so the "
+                                 "nozzle must be hot: heat it, then run it "
+                                 "again")
             raise gcmd.error("The extruder motor faulted and must be checked "
                              "with the nozzle hot: heat it, then run "
                              "MOTOR_CHECK_E")

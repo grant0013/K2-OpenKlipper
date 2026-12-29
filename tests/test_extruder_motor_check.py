@@ -220,6 +220,14 @@ class CheckTest(Base):
                 self.check()
             self.assertEqual((self.toolhead.moves, self.enables), ([], []))
 
+    def test_force_cold_with_no_fault_does_not_claim_one(self):
+        self.heater.temp = 25.
+        with self.assertRaises(CommandError) as err:
+            self.check(FORCE=1)
+        self.assertIn("must be hot", str(err.exception))
+        self.assertNotIn("faulted", str(err.exception))
+        self.assertEqual((self.toolhead.moves, self.enables), ([], []))
+
     def test_early_lets_an_unchecked_motor_heat_up(self):
         self.fault()
         self.heater.temp = 25.
