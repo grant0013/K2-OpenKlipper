@@ -327,6 +327,28 @@ class MacroTest(unittest.TestCase):
         for cfg in CONFIGS:
             self.assertEqual(self.light(cfg, off_after=0), [])
 
+    # #59: light on for loads and unloads
+    def test_light_on_only_when_off_then_the_countdown(self):
+        for cfg in CONFIGS:
+            for value, want in ((0., ['SET_PIN PIN=chamber_led VALUE=1',
+                                      '_LIGHT_IDLE']),
+                                (.4, ['_LIGHT_IDLE']), (1., ['_LIGHT_IDLE'])):
+                p = self.printer(cfg)
+                p['output_pin chamber_led'] = {'value': value}
+                self.assertEqual(
+                    self.render(cfg, 'gcode_macro _LIGHT_ON', p), want)
+
+    def test_every_load_and_unload_lights_the_chamber_first(self):
+        for cfg in CONFIGS:
+            text = (ROOT / 'config' / cfg).read_text()
+            for name in ('CFS_LOAD_SLOT', 'CFS_UNLOAD_ACTIVE',
+                         'LOAD_FILAMENT', 'UNLOAD_FILAMENT'):
+                body = text.split('[gcode_macro %s]\n' % name)[1]
+                body = body.split('\n[')[0]
+                self.assertEqual(body.count('_LIGHT_ON\n'), 1, (cfg, name))
+                self.assertLess(body.index('_LIGHT_ON'),
+                                body.index('KZ_ALIGN_BOTTOM'), (cfg, name))
+
     # #19: END_PRINT hold
     def end_print(self, cfg, hold=900, state='printing', chamber=0.,
                   idle=600.):
