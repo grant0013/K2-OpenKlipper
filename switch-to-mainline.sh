@@ -105,7 +105,7 @@ echo "mainline klippy started, pid $(cat /var/run/klippy_mainline.pid)"
 echo "log: $PDATA/logs/klippy.log"
 echo "switch back with: sh $MAINLINE/switch-to-stock.sh"
 # Hark Screen touchscreen UI (takes the panel over from the boot animation)
-# Test branch: with the native touchscreen (PR #25) installed, start that one
+# With the native touchscreen (PR #25) installed, start that one
 if [ -x /mnt/UDISK/openklipper-screen/start.sh ] && [ ! -f /mnt/UDISK/.system/use-hark-screen ]; then
     [ -f /tmp/harkscreen.pid ] && kill "$(cat /tmp/harkscreen.pid)" 2>/dev/null
     rm -f /tmp/harkscreen.pid

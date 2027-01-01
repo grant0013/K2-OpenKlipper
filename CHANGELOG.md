@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.4.28-alpha.1 (2027-01-01)
+
+RELEASE-NOTES-v0.4.28-alpha.1.md has the short version.
 
 - **The chamber light comes on for loading and unloading (#59, thanks
   @mylife4aiurr).** Rear spool and CFS, from the macros or the touchscreen, so
@@ -18,6 +20,7 @@
   felt, and a re-cut could go further still. The limit now follows
   `cutter_cut_x`: 0.3 mm deeper, where the calibration first felt the stop. A
   `cut_recovery_min_x` you set yourself still wins (thanks @mylife4aiurr).
+  Three second cuts on a K2 were clean; none has been needed on a K2 Plus yet.
 - **The cutter calibration says when the knife stays stuck.** An "empty"
   toolhead still holds the end left by the last cut, and with a cold nozzle
   the pushes can leave the knife stuck in it. It then tells you to heat the
@@ -92,7 +95,7 @@
   klippy.log says after each tap how much of it was left. In a replay on a
   computer, a 0.15 s pause made the old steps 0.03 s late and the new ones not.
   On one K2, 17 taps with it were none of them late, and 10 on one spot agreed
-  within 0.002 mm; not tried on a K2 Plus yet. Thanks @mylife4aiurr for the
+  within 0.002 mm. On a K2 Plus, over 1,300 taps and none late. Thanks @mylife4aiurr for the
   measurements and @carmanspb for comparing notes.
 - **`[hark_gcwatch]` no longer leaks memory.** With `freeze_interval` set, as
   our own example said, Klipper lost about 28 MB an hour during a print, and
@@ -102,7 +105,7 @@
 
 Changes taken from upstream Klipper (our base is `d7cea5b`). Tested offline
 with the K2 and K2 Plus configs, and with Python 3.9 and greenlet 1.0.0 as on
-the K2. **Not printed with yet.** No change to the board firmware; the only
+the K2, and printed with since on a K2 and a K2 Plus. No change to the board firmware; the only
 change to the C code is the pressure advance one at the end.
 
 - **Reading the print file no longer holds up the printer.** The G-code file
@@ -176,15 +179,16 @@ measured.
   repeat, the screen says "Debris detected on the nozzle", the nozzle is
   heated and wiped at the chute, and the tap is done once more. If it still
   fails, the print stops as before. `home_debris_clean: False` under
-  `[prtouch_mainline]` turns it off. Not tried on a printer yet.
+  `[prtouch_mainline]` turns it off. No real print has needed it yet.
 - **No more "Stepper too far in past" when a very detailed spot outruns the
   printer.** Hundreds of tiny moves can take the K2's own board longer to
   prepare than to print, and then the queue runs dry. That should only cost a
   short pause, but Klipper started again 0.25 s later with over a second of
   work still to do, sent the steps late and shut down. It now starts as much
   later as the board needs. Seen on a K2 on 20 Dec, on a fast Benchy, and
-  repeated and fixed on a test bench; not printed on a K2 yet. You may see a
-  short pause at such a spot.
+  repeated and fixed on a test bench. A K2 Plus has printed with this since,
+  but we have not seen such a spot come up there. You may see a short pause at
+  one.
 - **Cancel works while a print is starting (#44).** Klipper runs `START_PRINT`
   as one command, so a cancel used to wait minutes for all of it, and only an
   emergency stop was quicker. Now the start stops at its next step and the
@@ -193,7 +197,8 @@ measured.
   on. A step that must not be cut short is finished first: homing, a CFS load
   (the rest of its purge is left out, then the nozzle is wiped), the max flow
   test (about 20 s) and the pressure advance test (about 90 s). Tested on a
-  K2 with the CFS, not yet on a K2 Plus. Thanks @mylife4aiurr for the report.
+  K2 with the CFS and on a K2 Plus with the external spool, not with a CFS on a
+  K2 Plus. Thanks @mylife4aiurr for the report and the tests.
 
 ## v0.4.27-alpha.1 (2026-12-20)
 
