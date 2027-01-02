@@ -11,6 +11,9 @@ K2 OpenKlipper needs (the reasons are in config/ORCA-K2-PROFILE.cfg):
   - Layer change G-code: the layer number for Mainsail and the
     touchscreen, and a time-lapse frame (does nothing while time-lapse is
     off),
+  - Purge in prime tower off: the chute already purges {flush_length},
+    and Creality's K2 profile in Orca has it on, so every colour change
+    was purged twice,
   - Connection: Octo/Klipper and Moonraker on port 7126, in place of
     Creality's own service, which K2 OpenKlipper switches off.
 The user only types the printer's IP into the Connection dialog.
@@ -66,6 +69,7 @@ def profile(name, parent):
         "machine_start_gcode": START_GCODE,
         "change_filament_gcode": CHANGE_FILAMENT_GCODE,
         "layer_change_gcode": LAYER_CHANGE_GCODE,
+        "purge_in_prime_tower": "0",
         # Octo/Klipper: Moonraker answers OctoPrint's upload API
         "host_type": "octoprint",
         "printer_agent": "moonraker",

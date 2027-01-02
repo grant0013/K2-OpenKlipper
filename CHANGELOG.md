@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **The OrcaSlicer profile for the K2 no longer purges every colour change
+  twice.** Creality's K2 profile in Orca has "Purge in prime tower" on, and
+  ours inherited it, so the full purge went in the chute and then again on the
+  prime tower. Both of our profiles now switch it off. To fix a profile you
+  have already imported, turn off **Purge in prime tower** (Printer Settings >
+  Multimaterial) or import the new file. The K2 Plus profile was not affected.
+
 ## v0.4.28-alpha.1 (2027-01-01)
 
 RELEASE-NOTES-v0.4.28-alpha.1.md has the short version.
